@@ -235,6 +235,17 @@ func _spawn_projectile_clash(impact_position: Vector3) -> void:
 	blast.detonate()
 
 
+func spawn_explosion(
+		impact_position: Vector3,
+		source_entity: Node,
+		blast_radius: float,
+		blast_damage: float,
+		blast_impulse: float,
+		shake_strength: float
+) -> void:
+	_spawn_explosion(impact_position, source_entity, blast_radius, blast_damage, blast_impulse, shake_strength)
+
+
 func _spawn_explosion(
 		impact_position: Vector3,
 		source_entity: Node,
