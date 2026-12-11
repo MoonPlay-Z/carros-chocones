@@ -1,0 +1,37 @@
+[gd_scene format=3 uid="uid://terrain3dandroid001"]
+
+[ext_resource type="Script" path="res://scripts/first_person_terrain.gd" id="1_script"]
+[ext_resource type="Terrain3DMaterial" path="res://materials/terrain_mobile.tres" id="2_material"]
+
+[node name="FirstPersonTerrain" type="Node3D"]
+script = ExtResource("1_script")
+
+[node name="Player" type="CharacterBody3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0)
+
+[node name="Camera3D" type="Camera3D" parent="Player"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.7, 0)
+current = true
+fov = 75.0
+near = 0.1
+far = 120.0
+cull_mask = 1
+
+[node name="Terrain3D" type="Terrain3D" parent="."]
+material = ExtResource("2_material")
+render_layers = 1
+mesh_size = 24
+mesh_lods = 5
+tessellation_level = 0
+vertex_spacing = 1.0
+cull_margin = 0.0
+cast_shadows = 0
+ocean_enabled = false
+clipmap_target = NodePath("../Player")
+
+[node name="DirectionalLight3D" type="DirectionalLight3D" parent="."]
+transform = Transform3D(0.9, -0.3, 0.3, 0.3, 0.9, -0.1, -0.3, 0.2, 0.95, 0, 10, 0)
+shadow_enabled = false
+light_energy = 1.2
+
+[node name="WorldEnvironment" type="WorldEnvironment" parent="."]

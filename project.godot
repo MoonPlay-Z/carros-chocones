@@ -1,0 +1,44 @@
+; Terrain3D + Godot 4.6 - Android first-person, mobile renderer
+; Native Android only. No web/export web configuration.
+
+config_version=5
+
+[application]
+
+config/name="CHOCONES - Carritos Chocones"
+run/main_scene="res://scenes/ChoconesArena.tscn"
+config/features=PackedStringArray("4.6", "Mobile")
+config/icon="res://icon.png"
+
+[rendering]
+
+renderer/rendering_method="mobile"
+renderer/rendering_method.mobile="mobile"
+textures/vram_compression/import_etc2_astc=true
+occlusion_culling/use_occlusion_culling=true
+mesh_lod/lod_change/threshold_pixels=2.0
+scaling_3d/mode=0
+scaling_3d/scale=0.85
+
+[display]
+
+window/size/viewport_width=1280
+window/size/viewport_height=720
+window/size/viewport_override_width=0
+window/size/viewport_override_height=0
+window/handheld/orientation="landscape"
+window/vsync/vsync_mode=1
+
+[physics]
+
+ticks_per_second=60
+
+[layer_names]
+
+3d_physics/layer_1="World"
+3d_physics/layer_2="Environment"
+3d_physics/layer_3="Projectiles"
+
+[editor_plugins]
+
+enabled=PackedStringArray("res://addons/terrain_3d/plugin.cfg")

@@ -1,0 +1,16 @@
+# Godot-generated import cache and editor state
+.godot/
+
+# Local tools and build caches
+godot-bin/
+godot.zip
+tools-venv/
+scons-cache/
+scons-*.log
+Terrain3D-src/
+
+# Original/downloaded model archive; runtime assets are under assets/
+3d model/
+
+# Local agent/workspace instructions
+AGENTS.md

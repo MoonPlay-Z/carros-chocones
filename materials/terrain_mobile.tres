@@ -1,0 +1,10 @@
+[gd_resource type="Terrain3DMaterial" format=3 uid="uid://terrain3dmobile01"]
+
+[ext_resource type="Shader" path="res://shaders/terrain_lightweight.gdshader" id="1_terrain_shader"]
+
+[resource]
+world_background = 0
+texture_filtering = 1
+max_regions = 128
+shader_override_enabled = true
+shader_override = ExtResource("1_terrain_shader")
