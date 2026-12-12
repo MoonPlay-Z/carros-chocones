@@ -83,6 +83,10 @@ static var _model_cache: Dictionary = {}
 static var _shield_shader: Shader = null
 
 var is_player: bool = false
+var networked: bool = false
+var network_peer_id: int = 0
+var _pending_network_shot_sequence: int = 0
+var _predicted_fire_snapshots: Dictionary = {}
 var model_index: int = 0
 var character_index: int = 0
 var base_color: Color = Color("#ff4a37")
@@ -301,6 +305,72 @@ func setup(opts: Dictionary) -> void:
 	_init_auras()
 
 
+func configure_network_synchronizer() -> void:
+	var synchronizer := MultiplayerSynchronizer.new()
+	synchronizer.name = "NetworkSynchronizer"
+	synchronizer.root_path = NodePath("..")
+	synchronizer.set_multiplayer_authority(1)
+	var replication := SceneReplicationConfig.new()
+	var continuous_properties: Array[NodePath] = [
+		NodePath(".:position"),
+		NodePath(".:rotation"),
+		NodePath(".:linear_velocity"),
+		NodePath(".:angular_velocity"),
+		NodePath(".:energy"),
+		NodePath(".:shield_timer"),
+		NodePath(".:cd_shield"),
+		NodePath(".:cd_earth"),
+	]
+	for property_path in continuous_properties:
+		replication.add_property(property_path)
+		replication.property_set_replication_mode(property_path, SceneReplicationConfig.REPLICATION_MODE_ALWAYS)
+	var changed_properties: Array[NodePath] = [
+		NodePath(".:health"),
+		NodePath(".:alive"),
+		NodePath(".:active_weapon"),
+		NodePath(".:weapon_ammo"),
+		NodePath(".:boosting"),
+		NodePath(".:shield_hp"),
+		NodePath(".:ultimate_charge"),
+	]
+	for property_path in changed_properties:
+		replication.add_property(property_path)
+		replication.property_set_replication_mode(property_path, SceneReplicationConfig.REPLICATION_MODE_ON_CHANGE)
+	synchronizer.replication_config = replication
+	synchronizer.replication_interval = 0.05
+	add_child(synchronizer)
+
+
+func get_network_ability_state() -> Dictionary:
+	return {
+		"status": status.duplicate(true),
+		"ability_cd": ability_cd.duplicate(),
+		"ultimate_charge": ultimate_charge,
+		"speed_mult": speed_mult,
+		"mass_mult": mass_mult,
+		"traction_mult": traction_mult,
+		"scale": scale,
+	}
+
+
+func apply_network_ability_state(snapshot: Dictionary) -> void:
+	var remote_status: Variant = snapshot.get("status", {})
+	if remote_status is Dictionary:
+		status = (remote_status as Dictionary).duplicate(true)
+	var remote_cooldowns: Variant = snapshot.get("ability_cd", [])
+	if remote_cooldowns is Array and (remote_cooldowns as Array).size() == ability_cd.size():
+		ability_cd.clear()
+		for cooldown in remote_cooldowns:
+			ability_cd.append(float(cooldown))
+	ultimate_charge = float(snapshot.get("ultimate_charge", ultimate_charge))
+	set_speed_mult(float(snapshot.get("speed_mult", speed_mult)))
+	set_mass_mult(float(snapshot.get("mass_mult", mass_mult)))
+	set_traction_mult(float(snapshot.get("traction_mult", traction_mult)))
+	var remote_scale: Variant = snapshot.get("scale", scale)
+	if remote_scale is Vector3:
+		scale = remote_scale
+
+
 func set_build(build_idx: int) -> void:
 	var idx: int = clampi(build_idx, 0, ChoconesConfig.BUILDS.size() - 1)
 	var build: Dictionary = ChoconesConfig.BUILDS[idx]
@@ -345,8 +415,24 @@ func add_ultimate_charge(amount: float) -> void:
 	ultimate_charge = clampf(ultimate_charge + amount, 0.0, ChoconesConfig.ULTIMATE_CHARGE_MAX)
 
 
+func get_aim_position() -> Vector3:
+	if has_mouse_aim:
+		return aim_world_pos
+	return global_position - global_transform.basis.z * ChoconesConfig.PROJECTILE_MAX_RANGE
+
+
 func try_use_ability(slot: int) -> bool:
+	if networked and NetworkManager.is_online and not NetworkManager.is_server and network_peer_id == NetworkManager.get_local_peer_id():
+		NetworkManager.request_ability(NetworkManager.next_shot_sequence(), slot, get_aim_position())
+		return true
 	return AbilitySystem.use(self, slot, combat, effects, audio, world_props)
+
+
+func try_use_ability_authoritative(slot: int, owner_id: int, sequence: int) -> bool:
+	_pending_network_shot_sequence = sequence
+	var used: bool = AbilitySystem.use(self, slot, combat, effects, audio, world_props)
+	_pending_network_shot_sequence = 0
+	return used
 
 
 func _init_auras() -> void:
@@ -717,6 +803,8 @@ func damage_shield(dmg: float, hit_pos: Vector3) -> void:
 
 
 func apply_damage(amount: float, world_pos: Vector3, by_player: bool, attacker: VehicleBody = null) -> void:
+	if NetworkManager.is_online and not NetworkManager.is_server:
+		return
 	if not alive or amount <= 0.0:
 		return
 
@@ -726,6 +814,8 @@ func apply_damage(amount: float, world_pos: Vector3, by_player: bool, attacker: 
 		ai_target = attacker
 
 	var effective: float = amount
+	if has_status("ghost_dash"):
+		effective *= 0.45
 	if attacker != null and is_instance_valid(attacker) and attacker != self:
 		attacker.add_ultimate_charge(effective * 0.32)
 	if has_status("absorb") and absorb_hits > 0:
@@ -907,33 +997,13 @@ func start_reload() -> bool:
 
 
 func try_fire_weapon() -> bool:
-	if not alive or combat == null or cd_weapon > 0.0 or reload_timer > 0.0:
-		return false
-	if active_weapon == 1 and gatling_lockout > 0.0:
-		return false
-	if get_current_ammo() <= 0:
-		start_reload()
-		return false
-	var wcfg: Dictionary = ChoconesConfig.WEAPONS[active_weapon]
-	var cost: float = float(wcfg["cost"])
-	if energy < cost:
-		return false
-	if active_weapon == 3 and is_player and railgun_charge < float(wcfg.get("charge", 0.4)):
-		return false
-	energy -= cost
-	weapon_ammo[active_weapon] -= 1
-	cd_weapon = float(wcfg["cooldown"]) * cd_multiplier
-	if active_weapon == 1:
-		_gatling_activity_timer = 0.20
-	if active_weapon == 3:
-		railgun_charge = 0.0
-	combat.spawn_weapon_fire(self, active_weapon)
-	var recoil: float = float(wcfg.get("recoil", 0.0))
-	if recoil > 0.0:
-		linear_velocity += global_transform.basis.z * recoil
-	if weapon_ammo[active_weapon] <= 0:
-		start_reload()
-	return true
+	if networked and NetworkManager.is_online:
+		if not NetworkManager.is_server:
+			if network_peer_id != NetworkManager.get_local_peer_id():
+				return false
+			return _try_fire_weapon_predicted()
+		return try_fire_weapon_authoritative(active_weapon, get_aim_position(), network_peer_id, _pending_network_shot_sequence)
+	return _perform_weapon_fire(active_weapon, get_aim_position(), 0, 0, false)
 
 
 func try_activate_shield() -> bool:
@@ -966,12 +1036,140 @@ func try_raise_earth_wall(behind: bool = false, custom_target: Vector3 = Vector3
 	return true
 
 
+func _try_fire_weapon_predicted() -> bool:
+	var sequence: int = NetworkManager.next_shot_sequence()
+	if not predict_weapon_fire(sequence):
+		return false
+	NetworkManager.request_fire(sequence, active_weapon, get_aim_position())
+	return true
+
+
+func predict_weapon_fire(sequence: int) -> bool:
+	if not _can_fire_weapon(active_weapon):
+		return false
+	_predicted_fire_snapshots[sequence] = {
+		"energy": energy,
+		"weapon": active_weapon,
+		"ammo": weapon_ammo[active_weapon],
+		"cooldown": cd_weapon,
+		"reload": reload_timer,
+	}
+	if not _consume_weapon_fire(active_weapon):
+		_predicted_fire_snapshots.erase(sequence)
+		return false
+	combat.spawn_predicted_weapon_fire(self, active_weapon, get_aim_position(), sequence)
+	var recoil: float = float(ChoconesConfig.WEAPONS[active_weapon].get("recoil", 0.0))
+	if recoil > 0.0:
+		linear_velocity += global_transform.basis.z * recoil
+	if audio != null:
+		audio.play_weapon(active_weapon)
+	return true
+
+
+func reconcile_predicted_fire(sequence: int, accepted: bool) -> void:
+	if not _predicted_fire_snapshots.has(sequence):
+		return
+	var snapshot: Dictionary = _predicted_fire_snapshots[sequence]
+	if not accepted:
+		energy = float(snapshot["energy"])
+		weapon_ammo[int(snapshot["weapon"])] = int(snapshot["ammo"])
+		cd_weapon = float(snapshot["cooldown"])
+		reload_timer = float(snapshot["reload"])
+	_predicted_fire_snapshots.erase(sequence)
+
+
+func try_fire_weapon_authoritative(weapon_index: int, aim_position: Vector3, owner_id: int, sequence: int) -> bool:
+	if weapon_index < 0 or weapon_index >= ChoconesConfig.WEAPONS.size():
+		return false
+	if sequence <= 0 and NetworkManager.is_online:
+		sequence = NetworkManager.next_shot_sequence()
+	if not _perform_weapon_fire(weapon_index, aim_position, owner_id, sequence, true):
+		return false
+	return true
+
+
+func _can_fire_weapon(weapon_index: int) -> bool:
+	if not alive or combat == null or cd_weapon > 0.0 or reload_timer > 0.0:
+		return false
+	if weapon_index < 0 or weapon_index >= ChoconesConfig.WEAPONS.size():
+		return false
+	if weapon_index == 1 and gatling_lockout > 0.0:
+		return false
+	if weapon_ammo.size() <= weapon_index:
+		return false
+	if weapon_ammo[weapon_index] <= 0:
+		start_reload()
+		return false
+	var weapon_config: Dictionary = ChoconesConfig.WEAPONS[weapon_index]
+	if energy < float(weapon_config["cost"]):
+		return false
+	if weapon_index == 3 and is_player and railgun_charge < float(weapon_config.get("charge", 0.4)):
+		return false
+	return true
+
+
+func _consume_weapon_fire(weapon_index: int) -> bool:
+	if not _can_fire_weapon(weapon_index):
+		return false
+	var weapon_config: Dictionary = ChoconesConfig.WEAPONS[weapon_index]
+	energy -= float(weapon_config["cost"])
+	weapon_ammo[weapon_index] -= 1
+	cd_weapon = float(weapon_config["cooldown"]) * cd_multiplier
+	if weapon_index == 1:
+		_gatling_activity_timer = 0.20
+	if weapon_index == 3:
+		railgun_charge = 0.0
+	if weapon_ammo[weapon_index] <= 0:
+		start_reload()
+	return true
+
+
+func _perform_weapon_fire(weapon_index: int, aim_position: Vector3, owner_id: int, sequence: int, replicate: bool) -> bool:
+	if not _consume_weapon_fire(weapon_index):
+		return false
+	active_weapon = weapon_index
+	combat.spawn_weapon_fire(self, weapon_index, aim_position, sequence, false)
+	if replicate:
+		var forward: Vector3 = -global_transform.basis.z
+		if aim_position != Vector3.INF:
+			forward = (aim_position - combat.get_weapon_muzzle_position(self)).normalized()
+		if forward.length_squared() < 0.001:
+			forward = -global_transform.basis.z
+		NetworkManager.broadcast_shot(owner_id, sequence, weapon_index, combat.get_weapon_muzzle_position(self), forward)
+	var recoil: float = float(ChoconesConfig.WEAPONS[weapon_index].get("recoil", 0.0))
+	if recoil > 0.0:
+		linear_velocity += global_transform.basis.z * recoil
+	if audio != null:
+		audio.play_weapon(weapon_index)
+	return true
+
+
 func try_cast_arcane() -> bool:
+	if networked and NetworkManager.is_online and not NetworkManager.is_server and network_peer_id == NetworkManager.get_local_peer_id():
+		if not alive or combat == null or cd_arcane > 0.0 or energy < ChoconesConfig.ARCANE_COST:
+			return false
+		var sequence: int = NetworkManager.next_shot_sequence()
+		combat.spawn_arcane_orb(self, sequence, true)
+		if audio != null:
+			audio.play_magic()
+		NetworkManager.request_ability(sequence, -1, get_aim_position())
+		return true
+	return _try_cast_arcane_local()
+
+
+func try_cast_arcane_authoritative(owner_id: int, sequence: int) -> bool:
+	_pending_network_shot_sequence = sequence
+	var result: bool = _try_cast_arcane_local()
+	_pending_network_shot_sequence = 0
+	return result
+
+
+func _try_cast_arcane_local() -> bool:
 	if not alive or combat == null or cd_arcane > 0.0 or energy < ChoconesConfig.ARCANE_COST:
 		return false
 	energy -= ChoconesConfig.ARCANE_COST
 	cd_arcane = ChoconesConfig.ARCANE_COOLDOWN * cd_multiplier
-	combat.spawn_arcane_orb(self)
+	combat.spawn_arcane_orb(self, _pending_network_shot_sequence, false)
 	if is_player:
 		status_message.emit("ORBE ARCANO LANZADO", Color("#e879f9"))
 	return true
@@ -1163,6 +1361,11 @@ func _process(delta: float) -> void:
 func _physics_process(delta: float) -> void:
 	if not alive:
 		return
+	if networked and NetworkManager.is_online and not NetworkManager.is_server:
+		if network_peer_id != NetworkManager.get_local_peer_id():
+			return
+		_prev_vel = linear_velocity
+		return
 	_prev_vel = linear_velocity
 	_update_zones(delta)
 	if not is_player:
@@ -1234,6 +1437,12 @@ func _compute_ai_controls(delta: float) -> void:
 		ctrl_throttle = 0.0
 		ctrl_brake = 0.0
 		ctrl_steer *= 0.5
+		return
+	if has_status("confused"):
+		var phase: float = float(Time.get_ticks_msec()) * 0.004 + float(get_instance_id() % 997)
+		ctrl_throttle = 0.35
+		ctrl_brake = 0.0
+		ctrl_steer = sin(phase) * 0.9
 		return
 	aggro_timer = maxf(0.0, aggro_timer - delta)
 	ai_target_timer -= delta

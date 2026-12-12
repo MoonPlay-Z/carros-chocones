@@ -23,20 +23,35 @@ class Projectile:
 	var step_motion: Vector3 = Vector3.ZERO
 	var visual_scale: Vector3 = Vector3.ONE
 	var distance_travelled: float = 0.0
+	var trail_distance_to_next: float = ChoconesConfig.ARCANE_TRAIL_SPACING
 	var max_range: float = ChoconesConfig.ABILITY_MAX_RANGE
 	var collision_shape: SphereShape3D = null
 	var wall_mult: float = 1.0
 	var pierce_left: int = 0
 	var knockback: float = 0.0
 	var is_arcane: bool = false
+	var is_elemental_orb: bool = false
+	var ability_color: Color = Color.WHITE
+	var visual_only: bool = false
+	var owner_peer_id: int = 0
+	var shot_sequence: int = 0
+	var weapon_index: int = -1
+	var surface_radius: float = 1.8
+	var surface_depth: float = 0.1
+	var surface_rim: float = 0.03
 	var pierced_wall_ids: Array[int] = []
 	var ignored_rids: Array[RID] = []
 
 var _projectiles: Array[Projectile] = []
 var _projectiles_by_instance: Dictionary = {}
+var _predicted_shots: Dictionary = {}
 var _bolt_mesh: BoxMesh = null
+var _rocket_mesh: CapsuleMesh = null
+var _elemental_orb_mesh: SphereMesh = null
+var _elemental_orb_material: StandardMaterial3D = null
 var _weapon_mats: Array[StandardMaterial3D] = []
 var terrain = null
+var surface_damage: TerrainDamageSystem
 var effects = null
 var audio = null
 var world_props = null
@@ -47,14 +62,26 @@ var _next_wall_group_id: int = 1
 
 func _ready() -> void:
 	_bolt_mesh = BoxMesh.new()
-	_bolt_mesh.size = Vector3(0.12, 0.12, 0.72)
+	_bolt_mesh.size = Vector3(0.18, 0.18, 0.9)
+	_rocket_mesh = CapsuleMesh.new()
+	_rocket_mesh.radius = 0.24
+	_rocket_mesh.height = 1.5
+	_elemental_orb_mesh = SphereMesh.new()
+	_elemental_orb_mesh.radius = 0.52
+	_elemental_orb_mesh.height = 1.04
+	_elemental_orb_material = StandardMaterial3D.new()
+	_elemental_orb_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_elemental_orb_material.albedo_color = Color("#38e8c6")
+	_elemental_orb_material.emission_enabled = true
+	_elemental_orb_material.emission = Color("#38e8c6")
+	_elemental_orb_material.emission_energy_multiplier = 4.2
 	for weapon in ChoconesConfig.WEAPONS:
 		var mat := StandardMaterial3D.new()
 		mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 		mat.albedo_color = weapon["color"] as Color
 		mat.emission_enabled = true
 		mat.emission = weapon["color"] as Color
-		mat.emission_energy_multiplier = 2.0
+		mat.emission_energy_multiplier = 4.0
 		_weapon_mats.append(mat)
 
 func update_all(delta: float, paused: bool) -> void:
@@ -84,7 +111,7 @@ func update_all(delta: float, paused: bool) -> void:
 			continue
 		for j in range(i + 1, _projectiles.size()):
 			var second: Projectile = _projectiles[j]
-			if not second.active:
+			if not second.active or first.visual_only or second.visual_only:
 				continue
 			_resolve_swept_projectile_pair(first, second)
 
@@ -95,9 +122,11 @@ func update_all(delta: float, paused: bool) -> void:
 			_projectiles.remove_at(i)
 			continue
 		if _check_projectile_hit(p, p.step_start, p.step_motion):
+			_apply_arcane_trail(p, p.step_start, p.node.global_position)
 			continue
 		p.node.global_position = p.step_start + p.step_motion
 		p.distance_travelled += p.step_motion.length()
+		_apply_arcane_trail(p, p.step_start, p.node.global_position)
 		if p.distance_travelled >= p.max_range:
 			_retire_projectile(p)
 	for i in range(_walls.size()-1, -1, -1):
@@ -127,6 +156,7 @@ func reset_all() -> void:
 		_retire_projectile(p)
 	_projectiles.clear()
 	_projectiles_by_instance.clear()
+	_predicted_shots.clear()
 	for wall in _walls:
 		if is_instance_valid(wall["node"]):
 			wall["node"].queue_free()
@@ -174,6 +204,41 @@ func _animate_projectile(projectile: Projectile, delta: float) -> void:
 	var pulse: float = 0.92 + 0.10 * sin(projectile.age * 24.0)
 	projectile.visual.scale = projectile.visual_scale * pulse
 	projectile.visual.rotate_object_local(Vector3.FORWARD, delta * 5.0)
+
+
+func _apply_arcane_trail(projectile: Projectile, start: Vector3, end: Vector3) -> void:
+	if (
+		not projectile.is_arcane
+		or projectile.visual_only
+		or surface_damage == null
+		or (NetworkManager.is_online and not NetworkManager.is_server)
+	):
+		return
+	var segment: Vector3 = end - start
+	var segment_length: float = segment.length()
+	if segment_length <= 0.001:
+		return
+
+	var direction: Vector3 = segment / segment_length
+	var remaining: float = segment_length
+	var distance_to_next: float = projectile.trail_distance_to_next
+	while remaining >= distance_to_next:
+		var distance_in_segment: float = segment_length - remaining + distance_to_next
+		var trail_position: Vector3 = start + direction * distance_in_segment
+		if (
+			absf(trail_position.x) <= ChoconesConfig.WORLD_HALF
+			and absf(trail_position.z) <= ChoconesConfig.WORLD_HALF
+		):
+			surface_damage.apply_impact(
+				trail_position,
+				ChoconesConfig.ARCANE_TRAIL_RADIUS,
+				ChoconesConfig.ARCANE_TRAIL_DEPTH,
+				ChoconesConfig.ARCANE_TRAIL_RIM,
+				ChoconesConfig.TERRAIN_REGEN_TIME
+			)
+		remaining -= distance_to_next
+		distance_to_next = ChoconesConfig.ARCANE_TRAIL_SPACING
+	projectile.trail_distance_to_next = distance_to_next - remaining
 
 
 func _resolve_swept_projectile_pair(first: Projectile, second: Projectile) -> void:
@@ -256,6 +321,16 @@ func _spawn_explosion(
 ) -> void:
 	var blast := Explosion3D.new()
 	add_child(blast)
+	if surface_damage != null:
+		var crater_radius: float = clampf(blast_radius * 1.2, 2.0, 9.0)
+		var crater_depth: float = clampf(blast_radius * 0.14, 0.12, 1.2)
+		surface_damage.apply_impact(
+			impact_position,
+			crater_radius,
+			crater_depth,
+			minf(0.26, crater_depth * 0.25),
+			ChoconesConfig.TERRAIN_REGEN_TIME
+		)
 	blast.configure(impact_position, source_entity, effects, audio, world_props, blast_radius, blast_damage, blast_impulse, shake_strength)
 	blast.detonate()
 
@@ -287,13 +362,61 @@ func _create_projectile_area(
 	visual.mesh = mesh
 	visual.material_override = material
 	visual.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	visual.scale = visual_scale
+	visual.scale = visual_scale * (1.45 if projectile.is_arcane else 1.0)
+	if projectile.weapon_index == 4:
+		visual.rotation.x = PI * 0.5
 	area.add_child(visual)
+	if projectile.is_arcane:
+		var halo := MeshInstance3D.new()
+		var halo_mesh := SphereMesh.new()
+		halo_mesh.radius = 0.58
+		halo_mesh.height = 1.16
+		var halo_material := StandardMaterial3D.new()
+		halo_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		halo_material.albedo_color = Color(0.65, 0.42, 1.0, 0.26)
+		halo_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		halo_material.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+		halo_material.emission_enabled = true
+		halo_material.emission = Color("#c4b5fd")
+		halo_material.emission_energy_multiplier = 3.2
+		halo.mesh = halo_mesh
+		halo.material_override = halo_material
+		halo.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		area.add_child(halo)
+		var glow := OmniLight3D.new()
+		glow.light_color = Color("#a78bfa")
+		glow.light_energy = 1.4
+		glow.omni_range = 5.5
+		glow.shadow_enabled = false
+		area.add_child(glow)
+	elif projectile.is_elemental_orb:
+		var halo := MeshInstance3D.new()
+		var halo_mesh := SphereMesh.new()
+		halo_mesh.radius = 0.76
+		halo_mesh.height = 1.52
+		var halo_material := StandardMaterial3D.new()
+		halo_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		halo_material.albedo_color = Color(0.22, 0.91, 0.77, 0.24)
+		halo_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		halo_material.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+		halo_material.emission_enabled = true
+		halo_material.emission = Color("#8affdf")
+		halo_material.emission_energy_multiplier = 2.8
+		halo.mesh = halo_mesh
+		halo.material_override = halo_material
+		halo.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		area.add_child(halo)
+		var glow := OmniLight3D.new()
+		glow.light_color = Color("#38e8c6")
+		glow.light_energy = 1.1
+		glow.omni_range = 4.8
+		glow.shadow_enabled = false
+		area.add_child(glow)
 
 	var trail := GPUParticles3D.new()
 	trail.name = "ProjectileTrail"
-	trail.amount = 10
-	trail.lifetime = 0.22
+	trail.amount = 16
+	trail.lifetime = 0.32
 	trail.local_coords = false
 	trail.emitting = true
 	var process_material := ParticleProcessMaterial.new()
@@ -302,19 +425,19 @@ func _create_projectile_area(
 	process_material.initial_velocity_min = 0.15
 	process_material.initial_velocity_max = 0.85
 	process_material.gravity = Vector3.ZERO
-	process_material.scale_min = 0.035
-	process_material.scale_max = 0.10
+	process_material.scale_min = 0.07
+	process_material.scale_max = 0.16
 	process_material.color = color
 	trail.process_material = process_material
 	var particle_mesh := SphereMesh.new()
-	particle_mesh.radius = 0.08
-	particle_mesh.height = 0.16
+	particle_mesh.radius = 0.11
+	particle_mesh.height = 0.22
 	var particle_material := StandardMaterial3D.new()
 	particle_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	particle_material.albedo_color = color
 	particle_material.emission_enabled = true
 	particle_material.emission = color
-	particle_material.emission_energy_multiplier = 1.6
+	particle_material.emission_energy_multiplier = 3.0
 	particle_mesh.material = particle_material
 	trail.draw_pass_1 = particle_mesh
 	area.add_child(trail)
@@ -339,6 +462,8 @@ func get_wall_positions() -> Array[Vector3]:
 
 
 func _check_projectile_hit(p: Projectile, start_pos: Vector3, movement: Vector3) -> bool:
+	if p.visual_only:
+		return false
 	if movement.is_zero_approx() or p.collision_shape == null:
 		return false
 	var space_state := get_world_3d().direct_space_state
@@ -417,6 +542,15 @@ func _check_projectile_hit(p: Projectile, start_pos: Vector3, movement: Vector3)
 			)
 		elif hit_wall_id >= 0:
 			damage_wall_at(hit_position, p.collision_shape.radius, p.damage * p.wall_mult, p.vel.normalized())
+		elif collider.is_in_group("terrain"):
+			if not p.is_explosive and surface_damage != null:
+				surface_damage.apply_impact(
+					hit_position,
+					p.surface_radius,
+					p.surface_depth,
+					p.surface_rim,
+					ChoconesConfig.TERRAIN_REGEN_TIME
+				)
 		elif collider.has_method("damage_part"):
 			collider.call("damage_part", p.damage, hit_position, p.vel.normalized(), p.owner_car)
 		elif world_props != null:
@@ -438,34 +572,219 @@ func _check_projectile_hit(p: Projectile, start_pos: Vector3, movement: Vector3)
 		var impact_color: Color = _weapon_mats[0].albedo_color
 		if p.is_arcane:
 			impact_color = Color("#a78bfa")
+		elif p.is_elemental_orb:
+			impact_color = p.ability_color
 		effects.spawn_impact(hit_position + hit_normal * 0.05, impact_color)
+		if NetworkManager.is_online and NetworkManager.is_server:
+			NetworkManager.broadcast_impact(hit_position + hit_normal * 0.05, impact_color)
 	_retire_projectile(p)
 	return true
 
-func spawn_weapon_fire(shooter: VehicleBody, weapon_idx: int) -> void:
+func get_weapon_muzzle_position(shooter: VehicleBody) -> Vector3:
+	if shooter == null or not is_instance_valid(shooter):
+		return Vector3.ZERO
+	var forward: Vector3 = -shooter.global_transform.basis.z
+	forward.y = 0.0
+	forward = forward.normalized()
+	return shooter.global_position + forward * 2.4 + Vector3(0.0, 0.95, 0.0)
+
+
+func spawn_predicted_weapon_fire(shooter: VehicleBody, weapon_idx: int, aim_position: Vector3, sequence: int) -> void:
+	var key: String = "%d:%d" % [shooter.network_peer_id, sequence]
+	var previous_size: int = _projectiles.size()
+	spawn_weapon_fire(shooter, weapon_idx, aim_position, sequence, true)
+	var predicted: Array[Projectile] = []
+	for i in range(previous_size, _projectiles.size()):
+		predicted.append(_projectiles[i])
+	_predicted_shots[key] = predicted
+
+
+func reject_predicted_shot(sequence: int) -> void:
+	var key: String = "%d:%d" % [NetworkManager.get_local_peer_id(), sequence]
+	var predicted: Array = _predicted_shots.get(key, [])
+	for projectile in predicted:
+		if projectile is Projectile:
+			_retire_projectile(projectile)
+	_predicted_shots.erase(key)
+
+
+func receive_authoritative_shot(owner_id: int, sequence: int, weapon_idx: int, origin: Vector3, direction: Vector3) -> void:
+	if NetworkManager.is_server or weapon_idx < 0 or weapon_idx >= ChoconesConfig.WEAPONS.size():
+		return
+	var key: String = "%d:%d" % [owner_id, sequence]
+	if _predicted_shots.has(key):
+		var predicted: Array = _predicted_shots[key]
+		var shooter: VehicleBody = _find_vehicle(owner_id)
+		if shooter == null:
+			return
+		var weapon_config: Dictionary = ChoconesConfig.WEAPONS[weapon_idx]
+		var spread: float = float(weapon_config.get("spread", 0.0))
+		if weapon_idx == 1:
+			spread += float(weapon_config.get("spread_growth", 0.0)) * shooter.gatling_heat / 4.0
+		var spread_rng := RandomNumberGenerator.new()
+		spread_rng.seed = int(sequence) * 7919 + owner_id * 104729
+		var base_direction: Vector3 = direction.normalized()
+		for i in predicted.size():
+			var projectile = predicted[i]
+			if projectile is Projectile and projectile.active and is_instance_valid(projectile.node):
+				var pellet_direction: Vector3 = base_direction
+				if spread > 0.0:
+					pellet_direction = _spread_direction(base_direction, spread, spread_rng)
+				projectile.node.global_position = origin
+				projectile.step_start = origin
+				projectile.step_motion = Vector3.ZERO
+				projectile.vel = pellet_direction * float(weapon_config["speed"])
+				projectile.node.look_at(origin + pellet_direction, Vector3.UP)
+				projectile.visual_only = true
+		_predicted_shots.erase(key)
+		return
+	var shooter: VehicleBody = _find_vehicle(owner_id)
+	if shooter == null:
+		return
+	if audio != null:
+		audio.play_weapon(weapon_idx)
+	spawn_weapon_fire(shooter, weapon_idx, Vector3.INF, sequence, true, origin, direction)
+
+
+func receive_authoritative_arcane(owner_id: int, sequence: int, origin: Vector3, direction: Vector3) -> void:
+	if NetworkManager.is_server:
+		return
+	var key: String = "%d:%d" % [owner_id, sequence]
+	if _predicted_shots.has(key):
+		var predicted: Array = _predicted_shots[key]
+		for projectile in predicted:
+			if projectile is Projectile and projectile.active and is_instance_valid(projectile.node):
+				projectile.node.global_position = origin
+				projectile.step_start = origin
+				projectile.step_motion = Vector3.ZERO
+				projectile.vel = direction.normalized() * ChoconesConfig.ARCANE_SPEED
+		_predicted_shots.erase(key)
+		return
+	var shooter: VehicleBody = _find_vehicle(owner_id)
+	if shooter == null:
+		return
+	spawn_arcane_orb(shooter, sequence, true, origin, direction)
+	if audio != null:
+		audio.play_magic()
+
+
+func spawn_elemental_orb(
+		shooter: VehicleBody,
+		aim_position: Vector3,
+		visual_only: bool = false,
+		origin_override: Vector3 = Vector3.INF,
+		direction_override: Vector3 = Vector3.INF,
+		lifetime: float = ChoconesConfig.ELEMENTAL_ORB_LIFETIME
+) -> void:
+	if shooter != null and (not is_instance_valid(shooter) or not shooter.alive):
+		return
+	var start_pos: Vector3 = origin_override
+	var direction: Vector3
+	if shooter != null and origin_override == Vector3.INF:
+		start_pos = get_weapon_muzzle_position(shooter)
+	if direction_override != Vector3.INF:
+		direction = direction_override.normalized()
+	elif shooter != null:
+		direction = (aim_position - start_pos).normalized()
+		if direction.length_squared() < 0.001:
+			direction = -shooter.global_transform.basis.z
+	else:
+		return
+
+	var projectile := Projectile.new()
+	projectile.vel = direction * ChoconesConfig.ELEMENTAL_ORB_SPEED
+	projectile.damage = ChoconesConfig.ELEMENTAL_ORB_DAMAGE * (
+		shooter.ability_power if shooter != null else 1.0
+	)
+	projectile.owner_car = shooter
+	projectile.owner_peer_id = shooter.network_peer_id if shooter != null else 0
+	projectile.life = lifetime
+	projectile.max_range = minf(
+		ChoconesConfig.PROJECTILE_MAX_RANGE,
+		ChoconesConfig.ELEMENTAL_ORB_SPEED * lifetime
+	)
+	projectile.collision_shape = SphereShape3D.new()
+	projectile.collision_shape.radius = 0.48 * ChoconesConfig.COMBAT_COLLISION_SCALE
+	projectile.is_explosive = true
+	projectile.is_elemental_orb = true
+	projectile.ability_color = Color("#38e8c6")
+	projectile.explosion_radius = ChoconesConfig.ELEMENTAL_ORB_RADIUS
+	projectile.explosion_damage_scale = 0.6
+	projectile.knockback = 7.0
+	projectile.visual_only = visual_only
+	_create_projectile_area(
+		projectile,
+		_elemental_orb_mesh,
+		_elemental_orb_material,
+		start_pos,
+		direction,
+		Color("#38e8c6"),
+		Vector3.ONE
+	)
+	_projectiles.append(projectile)
+	if not visual_only and effects != null:
+		effects.spawn_muzzle_flash(start_pos, direction, Color("#38e8c6"))
+
+
+func _find_vehicle(peer_id: int) -> VehicleBody:
+	for vehicle in vehicles_ref:
+		if vehicle is VehicleBody and is_instance_valid(vehicle) and vehicle.network_peer_id == peer_id:
+			return vehicle
+	return null
+
+
+func spawn_weapon_fire(
+	shooter: VehicleBody,
+	weapon_idx: int,
+	aim_position: Vector3 = Vector3.INF,
+	sequence: int = 0,
+	visual_only: bool = false,
+	origin_override: Vector3 = Vector3.INF,
+	direction_override: Vector3 = Vector3.INF
+) -> void:
 	if shooter == null or not is_instance_valid(shooter) or not shooter.alive or weapon_idx < 0 or weapon_idx >= ChoconesConfig.WEAPONS.size():
 		return
 	var wcfg: Dictionary = ChoconesConfig.WEAPONS[weapon_idx]
 	var fwd: Vector3 = -shooter.global_transform.basis.z
 	fwd.y = 0.0
 	fwd = fwd.normalized()
-	var start_pos: Vector3 = shooter.global_position + fwd * 2.4 + Vector3(0.0, 0.95, 0.0)
+	var start_pos: Vector3 = get_weapon_muzzle_position(shooter)
+	if origin_override != Vector3.INF:
+		start_pos = origin_override
+	if direction_override != Vector3.INF:
+		fwd = direction_override.normalized()
+	elif aim_position != Vector3.INF:
+		var aim_delta: Vector3 = aim_position - start_pos
+		if aim_delta.length_squared() > 0.001:
+			fwd = aim_delta.normalized()
 	var pellet_count: int = int(wcfg.get("pellets", 1))
 	var base_spread: float = float(wcfg.get("spread", 0.0))
 	if weapon_idx == 1:
 		base_spread += float(wcfg.get("spread_growth", 0.0)) * shooter.gatling_heat / 4.0
+	var spread_rng := RandomNumberGenerator.new()
+	if sequence > 0:
+		spread_rng.seed = int(sequence) * 7919 + shooter.network_peer_id * 104729
+	else:
+		spread_rng.randomize()
 	for _pellet in pellet_count:
 		var pellet_dir: Vector3 = fwd
 		if base_spread > 0.0:
-			pellet_dir = _spread_direction(fwd, base_spread)
+			pellet_dir = _spread_direction(fwd, base_spread, spread_rng)
 		var p := Projectile.new()
 		p.vel = pellet_dir * float(wcfg["speed"])
 		p.damage = float(wcfg["damage"])
 		p.owner_car = shooter
+		p.owner_peer_id = shooter.network_peer_id
+		p.shot_sequence = sequence
+		p.weapon_index = weapon_idx
+		p.visual_only = visual_only
 		p.max_range = minf(float(wcfg["range"]), ChoconesConfig.PROJECTILE_MAX_RANGE)
-		p.life = minf(float(wcfg["range_life"]), p.max_range / maxf(p.vel.length(), 0.01))
+		p.life = maxf(
+			float(wcfg["range_life"]),
+			p.max_range / maxf(p.vel.length(), 0.01) + 0.1
+		)
 		p.collision_shape = SphereShape3D.new()
-		p.collision_shape.radius = 0.18 * ChoconesConfig.COMBAT_COLLISION_SCALE
+		p.collision_shape.radius = (0.28 if weapon_idx == 4 else 0.18) * ChoconesConfig.COMBAT_COLLISION_SCALE
 		p.wall_mult = float(wcfg.get("wall_mult", 1.0))
 		p.pierce_left = int(wcfg.get("pierce_walls", 0))
 		p.knockback = float(wcfg.get("knockback", 0.0))
@@ -473,23 +792,27 @@ func spawn_weapon_fire(shooter: VehicleBody, weapon_idx: int) -> void:
 		p.is_explosive = bool(wcfg.get("explosive", false))
 		p.explosion_radius = float(wcfg.get("explosion_radius", 2.8))
 		p.explosion_damage_scale = float(wcfg.get("explosion_damage_scale", 0.35))
+		p.surface_radius = float(wcfg.get("surface_radius", 1.8))
+		p.surface_depth = float(wcfg.get("surface_depth", 0.1))
+		p.surface_rim = float(wcfg.get("surface_rim", 0.03))
 		_create_projectile_area(
 			p,
-			_bolt_mesh,
+			_rocket_mesh if weapon_idx == 4 else _bolt_mesh,
 			_weapon_mats[weapon_idx],
 			start_pos,
 			pellet_dir,
 			wcfg["color"],
-			Vector3(0.85, 0.85, 1.9) * ChoconesConfig.COMBAT_COLLISION_SCALE
+			Vector3.ONE * ChoconesConfig.COMBAT_COLLISION_SCALE if weapon_idx == 4
+			else Vector3(1.05, 1.05, 2.4) * ChoconesConfig.COMBAT_COLLISION_SCALE
 		)
 		_projectiles.append(p)
 	if effects != null:
 		effects.spawn_muzzle_flash(start_pos, fwd, wcfg["color"])
 
 
-func _spread_direction(forward: Vector3, cone_angle: float) -> Vector3:
-	var azimuth: float = randf_range(0.0, TAU)
-	var angle: float = sqrt(randf()) * cone_angle
+func _spread_direction(forward: Vector3, cone_angle: float, rng: RandomNumberGenerator) -> Vector3:
+	var azimuth: float = rng.randf_range(0.0, TAU)
+	var angle: float = sqrt(rng.randf()) * cone_angle
 	var right: Vector3 = Vector3.UP.cross(forward).normalized()
 	return (
 		forward * cos(angle)
@@ -521,6 +844,33 @@ func spawn_shockwave(pos: Vector3, color: Color, life: float, start_scale: float
 		"max_life": life,
 		"start_scale": start_scale * ChoconesConfig.COMBAT_COLLISION_SCALE,
 		"end_scale": end_scale * ChoconesConfig.COMBAT_COLLISION_SCALE,
+	})
+
+
+func spawn_ground_wave(pos: Vector3, color: Color, life: float, start_radius: float, end_radius: float) -> void:
+	var mesh_instance := MeshInstance3D.new()
+	var ring := TorusMesh.new()
+	ring.inner_radius = 0.82
+	ring.outer_radius = 1.0
+	mesh_instance.mesh = ring
+	var material := StandardMaterial3D.new()
+	material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	material.albedo_color = Color(color.r, color.g, color.b, 0.86)
+	material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	material.emission_enabled = true
+	material.emission = color
+	material.emission_energy_multiplier = 3.2
+	mesh_instance.material_override = material
+	mesh_instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(mesh_instance)
+	mesh_instance.global_position = pos + Vector3.UP * 0.12
+	mesh_instance.scale = Vector3.ONE * start_radius * ChoconesConfig.COMBAT_COLLISION_SCALE
+	_effects_nodes.append({
+		"node": mesh_instance,
+		"life": life,
+		"max_life": life,
+		"start_scale": start_radius * ChoconesConfig.COMBAT_COLLISION_SCALE,
+		"end_scale": end_radius * ChoconesConfig.COMBAT_COLLISION_SCALE,
 	})
 
 
@@ -574,6 +924,103 @@ func spawn_earth_wall(owner, behind: bool, target_pos: Vector3) -> void:
 		wall.global_position = pos
 		wall.look_at_from_position(pos, pos + fwd, Vector3.UP)
 		_walls.append({"node": wall, "owner": owner, "hp": ChoconesConfig.EARTH_WALL_HP, "life": ChoconesConfig.EARTH_WALL_DURATION, "group_id": wall_group_id})
+	if NetworkManager.is_online and NetworkManager.is_server:
+		NetworkManager.broadcast_wall(center, fwd, ChoconesConfig.EARTH_WALL_DURATION)
+
+
+func spawn_network_wall(center: Vector3, direction: Vector3, lifetime: float) -> void:
+	if NetworkManager.is_server:
+		return
+	var forward: Vector3 = direction.normalized()
+	if forward.length_squared() < 0.001:
+		forward = Vector3.FORWARD
+	var right: Vector3 = Vector3(forward.z, 0.0, -forward.x)
+	var group_id: int = _next_wall_group_id
+	_next_wall_group_id += 1
+	for i in 6:
+		var position: Vector3 = center + right * (float(i) - 2.5) * 1.2 * ChoconesConfig.COMBAT_COLLISION_SCALE
+		if terrain != null and terrain.data != null:
+			var ground_height: float = terrain.data.get_height(position)
+			if not is_nan(ground_height):
+				position.y = ground_height
+		position.y += 0.55 * ChoconesConfig.COMBAT_COLLISION_SCALE
+		var wall := StaticBody3D.new()
+		wall.collision_layer = 0
+		wall.collision_mask = 0
+		var mesh_instance := MeshInstance3D.new()
+		var box := BoxMesh.new()
+		box.size = Vector3(1.0, 1.1, 0.32) * ChoconesConfig.COMBAT_COLLISION_SCALE
+		mesh_instance.mesh = box
+		var material := StandardMaterial3D.new()
+		material.albedo_color = Color("#b45309")
+		material.roughness = 0.9
+		mesh_instance.material_override = material
+		wall.add_child(mesh_instance)
+		wall.add_to_group("combat_wall")
+		wall.set_meta("wall_group_id", group_id)
+		add_child(wall)
+		wall.look_at_from_position(position, position + forward, Vector3.UP)
+		_walls.append({
+			"node": wall,
+			"owner": null,
+			"hp": ChoconesConfig.EARTH_WALL_HP,
+			"life": lifetime,
+			"group_id": group_id,
+		})
+
+
+func spawn_network_deployable(kind: String, position: Vector3, velocity: Vector3, lifetime: float) -> void:
+	if NetworkManager.is_server:
+		return
+	match kind:
+		"mine":
+			var mine := AbilitySystem.Mine.new()
+			mine.visual_only = true
+			mine.life = lifetime
+			add_child(mine)
+			mine.global_position = position
+		"turret":
+			var turret := AbilitySystem.Turret.new()
+			turret.visual_only = true
+			turret.effects = effects
+			turret.life = lifetime
+			add_child(turret)
+			turret.global_position = position
+		"decoy":
+			var decoy := AbilitySystem.Decoy.new()
+			decoy.visual_only = true
+			decoy.effects = effects
+			decoy.life = lifetime
+			decoy.vel = velocity
+			add_child(decoy)
+			decoy.global_position = position
+		"elemental_orb":
+			spawn_elemental_orb(null, Vector3.INF, true, position, velocity.normalized(), lifetime)
+		"holographic_bait":
+			var bait := AbilitySystem.HolographicBait.new()
+			bait.visual_only = true
+			bait.effects = effects
+			bait.life = lifetime
+			add_child(bait)
+			bait.global_position = position
+		"gravity_trap":
+			var trap := AbilitySystem.GravityTrap.new()
+			trap.visual_only = true
+			trap.life = lifetime
+			add_child(trap)
+			trap.global_position = position
+		"seismic_wave":
+			spawn_ground_wave(position, Color("#f59e0b"), lifetime, 0.45, ChoconesConfig.SEISMIC_WAVE_RADIUS)
+		"ghost_boost":
+			spawn_shockwave(position, Color("#67e8f9"), lifetime, 1.2, 0.22)
+
+
+func remove_network_mines_near(position: Vector3, radius: float) -> void:
+	if NetworkManager.is_server:
+		return
+	for child in get_children():
+		if child.is_in_group("network_mine") and child.global_position.distance_to(position) <= radius + 1.0:
+			child.queue_free()
 
 
 func _remove_wall_group(group_id: int) -> void:
@@ -601,12 +1048,27 @@ func damage_wall_at(pos: Vector3, radius: float, damage: float, _impulse: Vector
 				_walls.remove_at(i)
 
 
-func spawn_arcane_orb(owner) -> void:
+func spawn_arcane_orb(
+	owner: VehicleBody,
+	sequence: int = 0,
+	visual_only: bool = false,
+	origin_override: Vector3 = Vector3.INF,
+	direction_override: Vector3 = Vector3.INF
+) -> void:
 	if owner == null or not is_instance_valid(owner):
 		return
 	var fwd: Vector3 = -owner.global_transform.basis.z
 	fwd.y = 0.0
 	fwd = fwd.normalized()
+	if direction_override != Vector3.INF:
+		fwd = direction_override.normalized()
+	else:
+		var aim_delta: Vector3 = owner.get_aim_position() - (owner.global_position + fwd * 2.2 + Vector3(0.0, 1.0, 0.0))
+		if aim_delta.length_squared() > 0.001:
+			fwd = aim_delta.normalized()
+	var start_pos: Vector3 = owner.global_position + fwd * 2.2 + Vector3(0.0, 1.0, 0.0)
+	if origin_override != Vector3.INF:
+		start_pos = origin_override
 	var sphere := SphereMesh.new()
 	sphere.radius = 0.38
 	sphere.height = 0.76
@@ -619,9 +1081,12 @@ func spawn_arcane_orb(owner) -> void:
 	var p := Projectile.new()
 	p.vel = fwd * ChoconesConfig.ARCANE_SPEED
 	p.damage = ChoconesConfig.ARCANE_DAMAGE
-	p.max_range = ChoconesConfig.ABILITY_MAX_RANGE
-	p.life = ChoconesConfig.ABILITY_MAX_RANGE / maxf(p.vel.length(), 0.01)
+	p.max_range = ChoconesConfig.PROJECTILE_MAX_RANGE
+	p.life = p.max_range / maxf(p.vel.length(), 0.01) + 0.1
 	p.owner_car = owner
+	p.owner_peer_id = owner.network_peer_id
+	p.shot_sequence = sequence
+	p.visual_only = visual_only
 	p.is_arcane = true
 	p.is_explosive = true
 	p.priority = 2
@@ -632,11 +1097,23 @@ func spawn_arcane_orb(owner) -> void:
 		p,
 		sphere,
 		mat,
-		owner.global_position + fwd * 2.2 + Vector3(0.0, 1.0, 0.0),
+		start_pos,
 		fwd,
 		Color("#a78bfa"),
 		Vector3.ONE * ChoconesConfig.COMBAT_COLLISION_SCALE
 	)
 	_projectiles.append(p)
+	if visual_only and sequence > 0:
+		var key: String = "%d:%d" % [owner.network_peer_id, sequence]
+		if _predicted_shots.has(key):
+			_predicted_shots[key].append(p)
+		else:
+			var predicted: Array[Projectile] = [p]
+			_predicted_shots[key] = predicted
+	elif NetworkManager.is_online and NetworkManager.is_server:
+		if sequence <= 0:
+			sequence = NetworkManager.next_shot_sequence()
+			p.shot_sequence = sequence
+		NetworkManager.broadcast_arcane(owner.network_peer_id, sequence, start_pos, fwd)
 	if effects != null:
 		effects.spawn_muzzle_flash(p.node.global_position, fwd, Color("#a78bfa"))

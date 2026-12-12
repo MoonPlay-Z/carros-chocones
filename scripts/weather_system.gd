@@ -27,10 +27,10 @@ var _lightning_flash: float = 0.0
 
 var _presets: Dictionary = {
 	ChoconesConfig.WeatherType.SUNNY: {
-		"sky_top": Color(0.14, 0.42, 0.78),
-		"sky_hor": Color(0.56, 0.76, 0.90),
-		"fog_col": Color(0.58, 0.74, 0.86),
-		"fog_den": 0.0024,
+		"sky_top": Color(0.20, 0.52, 0.84),
+		"sky_hor": Color(0.72, 0.84, 0.94),
+		"fog_col": Color(0.66, 0.78, 0.87),
+		"fog_den": 0.0018,
 		"sun_col": Color(1.0, 0.96, 0.88),
 		"sun_en": 1.65,
 		"amb_en": 0.85,

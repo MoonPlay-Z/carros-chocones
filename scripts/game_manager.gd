@@ -5,6 +5,7 @@ extends Node3D
 ## camera rig (CHASE / HOOD / ARENA), input routing, skill progression, and HUD sync.
 
 const SAVE_PATH: String = "user://chocones_save.cfg"
+const HORIZON_BACKDROP_SCRIPT = preload("res://scripts/horizon_backdrop.gd")
 
 var state: int = ChoconesConfig.GameState.MENU
 var cam_mode: int = ChoconesConfig.CameraMode.CHASE
@@ -15,11 +16,13 @@ var vehicles: Array[VehicleBody] = []
 @onready var terrain: Terrain3D = $Terrain3D
 @onready var sun_light: DirectionalLight3D = $DirectionalLight3D
 @onready var world_env: WorldEnvironment = $WorldEnvironment
+@onready var player_spawner: MultiplayerSpawner = $PlayersSpawner
 
 var audio: AudioEngine
 var effects: EffectsManager
 var combat: CombatSystem
 var world_props: WorldProps
+var terrain_damage: TerrainDamageSystem
 var weather: WeatherSystem
 var hud: ChoconesHUD
 
@@ -32,7 +35,7 @@ var selected_difficulty: String = "normal"
 var score: int = 0
 var best_score: int = 0
 var round_num: int = 1
-var round_timer: float = 90.0
+var round_timer: float = -1.0
 var transition_timer: float = 0.0
 var boost_fuel: float = 100.0
 var combo_mult: float = 1.0
@@ -48,16 +51,22 @@ var _camera_shake_duration: float = 0.0
 var _pair_hit_cd: Dictionary = {}
 var _fire_tornado_node: Node3D = null
 var _floating_rocks: Array[Node3D] = []
-var _portal_node: Node3D = null
 var _lightning_arc: MeshInstance3D = null
 var _lightning_cd: float = 0.0
 var _water_jet_clock: float = 0.0
 var _barrier_tex: Texture2D = null
 var _rune_tex: Texture2D = null
+var _remote_input_sequences: Dictionary = {}
+var _remote_fire_sequences: Dictionary = {}
+var _remote_ability_sequences: Dictionary = {}
+var _remote_fire_timestamps: Dictionary = {}
+var _remote_ability_timestamps: Dictionary = {}
+var _network_snapshot_timer: float = 0.0
 
 
 func _ready() -> void:
 	add_to_group("game_manager")
+	player_spawner.spawn_function = _create_spawned_vehicle
 	get_viewport().use_occlusion_culling = true
 	_load_save()
 
@@ -80,6 +89,12 @@ func _ready() -> void:
 	add_child(hud)
 
 	TerrainSetup.configure_terrain(terrain, camera, null, self)
+	terrain_damage = TerrainDamageSystem.new()
+	add_child(terrain_damage)
+	var terrain_collision := get_node_or_null("OpenWorldTerrainCollision/TerrainHeightShape") as CollisionShape3D
+	if terrain_collision != null and terrain_collision.shape is HeightMapShape3D:
+		terrain_damage.setup(terrain, terrain_collision.shape as HeightMapShape3D)
+	add_child(HORIZON_BACKDROP_SCRIPT.new())
 	weather.setup(world_env, sun_light, audio)
 
 	world_props.effects = effects
@@ -88,6 +103,7 @@ func _ready() -> void:
 	world_props.populate(terrain)
 
 	combat.terrain = terrain
+	combat.surface_damage = terrain_damage
 	combat.effects = effects
 	combat.audio = audio
 	combat.world_props = world_props
@@ -96,6 +112,10 @@ func _ready() -> void:
 	_build_plaza_arena()
 	_build_design_props()
 	_connect_hud()
+	NetworkManager.status_changed.connect(hud.set_network_status)
+	NetworkManager.peer_joined.connect(_on_network_peer_joined)
+	NetworkManager.peer_left.connect(_on_network_peer_left)
+	NetworkManager.session_closed.connect(_on_network_session_closed)
 	_sync_hud_selection()
 
 	state = ChoconesConfig.GameState.MENU
@@ -140,6 +160,12 @@ func _connect_hud() -> void:
 	hud.ability_pressed.connect(func(slot: int) -> void:
 		_trigger_player_ability(slot)
 	)
+	hud.shield_pressed.connect(func() -> void:
+		_trigger_universal_ability(-2)
+	)
+	hud.wall_pressed.connect(func() -> void:
+		_trigger_universal_ability(-3)
+	)
 	hud.arcane_pressed.connect(func() -> void:
 		if player != null and is_instance_valid(player) and state == ChoconesConfig.GameState.PLAYING:
 			if player.try_cast_arcane():
@@ -157,6 +183,260 @@ func _connect_hud() -> void:
 	hud.weather_pressed.connect(_cycle_weather)
 	hud.mute_pressed.connect(_toggle_mute)
 	hud.pause_pressed.connect(_toggle_pause)
+	hud.host_requested.connect(_host_network_game)
+	hud.join_requested.connect(_join_network_game)
+	hud.disconnect_requested.connect(NetworkManager.disconnect_from_game)
+
+
+func _host_network_game(port: int) -> void:
+	NetworkManager.host_game(port)
+
+
+func _join_network_game(address: String, port: int) -> void:
+	NetworkManager.join_game(address, port)
+
+
+func _on_network_session_closed() -> void:
+	_remote_input_sequences.clear()
+	_remote_fire_sequences.clear()
+	_remote_ability_sequences.clear()
+	_remote_fire_timestamps.clear()
+	_remote_ability_timestamps.clear()
+	_clear_vehicles()
+	combat.reset_all()
+	effects.reset_all()
+	terrain_damage.reset_all()
+	state = ChoconesConfig.GameState.MENU
+	hud.show_menu()
+
+
+func _on_network_peer_joined(peer_id: int) -> void:
+	if not NetworkManager.is_server:
+		return
+	if NetworkManager.match_started:
+		NetworkManager.send_match_started(peer_id, NetworkManager.world_seed, selected_difficulty)
+		_spawn_network_player(peer_id)
+		world_props.send_network_snapshot(peer_id)
+		NetworkManager.send_terrain_snapshot(peer_id, terrain_damage.make_network_snapshot())
+
+
+func _on_network_peer_left(peer_id: int) -> void:
+	if not NetworkManager.is_server:
+		return
+	for i in range(vehicles.size() - 1, -1, -1):
+		var vehicle: VehicleBody = vehicles[i]
+		if vehicle.network_peer_id != peer_id:
+			continue
+		combat.clear_owner_refs(vehicle)
+		vehicles.remove_at(i)
+		vehicle.queue_free()
+	_refresh_vehicle_references()
+
+
+func on_remote_match_started(seed_value: int, difficulty: String) -> void:
+	if not NetworkManager.is_online or NetworkManager.is_server:
+		return
+	NetworkManager.world_seed = seed_value
+	if ChoconesConfig.DIFFICULTIES.has(difficulty):
+		selected_difficulty = difficulty
+		hud.set_selected_difficulty(difficulty)
+	combat.reset_all()
+	effects.reset_all()
+	world_props.reset_all_props()
+	terrain_damage.reset_all()
+	state = ChoconesConfig.GameState.PLAYING
+	round_num = 1
+	round_timer = -1.0
+	hud.show_playing()
+	hud.show_banner("RONDA 1", "¡Destruye a los rivales!", 2.4)
+
+
+func apply_remote_input(peer_id: int, sequence: int, throttle: float, steer: float, brake: float, handbrake: bool, boost: bool, aim: Vector3, weapon_index: int) -> void:
+	if not NetworkManager.is_server or state != ChoconesConfig.GameState.PLAYING:
+		return
+	var last_sequence: int = int(_remote_input_sequences.get(peer_id, -1))
+	if sequence <= last_sequence:
+		return
+	_remote_input_sequences[peer_id] = sequence
+	var vehicle := _get_vehicle_for_peer(peer_id)
+	if vehicle == null or not vehicle.alive:
+		return
+	vehicle.ctrl_throttle = clampf(throttle, -1.0, 1.0)
+	vehicle.ctrl_steer = clampf(steer, -1.0, 1.0)
+	vehicle.ctrl_brake = clampf(brake, 0.0, 1.0)
+	vehicle.ctrl_handbrake = handbrake
+	vehicle.boosting = boost
+	vehicle.active_weapon = clampi(weapon_index, 0, ChoconesConfig.WEAPONS.size() - 1)
+	if aim.distance_to(vehicle.global_position) <= ChoconesConfig.PROJECTILE_MAX_RANGE * 2.0:
+		vehicle.aim_world_pos = aim
+		vehicle.has_mouse_aim = true
+
+
+func apply_network_match_state(state_value: int, round_value: int, timer_value: float, score_value: int, best_value: int, combo_value: float, combo_remaining: float, difficulty: String) -> void:
+	if not NetworkManager.is_online or NetworkManager.is_server:
+		return
+	round_num = round_value
+	round_timer = timer_value
+	score = score_value
+	best_score = best_value
+	combo_mult = combo_value
+	combo_timer = combo_remaining
+	if ChoconesConfig.DIFFICULTIES.has(difficulty):
+		selected_difficulty = difficulty
+	var next_state: int = state_value
+	NetworkManager.match_started = next_state != ChoconesConfig.GameState.MENU
+	if next_state == state:
+		return
+	state = next_state
+	match state:
+		ChoconesConfig.GameState.PLAYING:
+			hud.show_playing()
+		ChoconesConfig.GameState.TRANSITION:
+			transition_timer = 2.4
+			hud.show_banner("¡RONDA %d COMPLETADA!" % (round_num), "Siguiente oleada en camino...", 2.2)
+		ChoconesConfig.GameState.OVER:
+			hud.show_game_over("PARTIDA TERMINADA", score, best_score, round_num, false)
+		ChoconesConfig.GameState.MENU:
+			hud.show_menu()
+
+
+func handle_remote_fire(peer_id: int, sequence: int, timestamp_usec: int, weapon_index: int, aim_position: Vector3) -> void:
+	if not NetworkManager.is_server or state != ChoconesConfig.GameState.PLAYING:
+		NetworkManager.reject_shot(peer_id, sequence)
+		return
+	var last_sequence: int = int(_remote_fire_sequences.get(peer_id, -1))
+	var last_timestamp: int = int(_remote_fire_timestamps.get(peer_id, -1))
+	if sequence <= last_sequence or timestamp_usec <= last_timestamp or timestamp_usec <= 0:
+		NetworkManager.reject_shot(peer_id, sequence)
+		return
+	_remote_fire_sequences[peer_id] = sequence
+	_remote_fire_timestamps[peer_id] = timestamp_usec
+	var vehicle := _get_vehicle_for_peer(peer_id)
+	if (
+		vehicle == null
+		or not vehicle.alive
+		or weapon_index < 0
+		or weapon_index >= ChoconesConfig.WEAPONS.size()
+		or not aim_position.is_finite()
+	):
+		NetworkManager.reject_shot(peer_id, sequence)
+		return
+	if aim_position.distance_to(vehicle.global_position) > ChoconesConfig.PROJECTILE_MAX_RANGE * 2.0:
+		NetworkManager.reject_shot(peer_id, sequence)
+		return
+	vehicle.aim_world_pos = aim_position
+	if not vehicle.try_fire_weapon_authoritative(weapon_index, aim_position, peer_id, sequence):
+		NetworkManager.reject_shot(peer_id, sequence)
+
+
+func handle_remote_ability(peer_id: int, sequence: int, timestamp_usec: int, slot: int, aim_position: Vector3) -> void:
+	if not NetworkManager.is_server or state != ChoconesConfig.GameState.PLAYING:
+		NetworkManager.reject_ability(peer_id, sequence)
+		return
+	var last_sequence: int = int(_remote_ability_sequences.get(peer_id, -1))
+	var last_timestamp: int = int(_remote_ability_timestamps.get(peer_id, -1))
+	if sequence <= last_sequence or timestamp_usec <= last_timestamp or timestamp_usec <= 0:
+		NetworkManager.reject_ability(peer_id, sequence)
+		return
+	_remote_ability_sequences[peer_id] = sequence
+	_remote_ability_timestamps[peer_id] = timestamp_usec
+	var vehicle := _get_vehicle_for_peer(peer_id)
+	if vehicle == null or not vehicle.alive or not aim_position.is_finite():
+		NetworkManager.reject_ability(peer_id, sequence)
+		return
+	var aim_distance: float = aim_position.distance_to(vehicle.global_position)
+	if aim_distance <= ChoconesConfig.PROJECTILE_MAX_RANGE * 2.0:
+		vehicle.aim_world_pos = aim_position
+		vehicle.has_mouse_aim = true
+	var ability_used: bool
+	if slot == -1:
+		ability_used = vehicle.try_cast_arcane_authoritative(peer_id, sequence)
+	elif slot == -2:
+		ability_used = vehicle.try_activate_shield()
+	elif slot == -3:
+		ability_used = vehicle.try_raise_earth_wall(false, aim_position)
+	elif slot >= 0 and slot < 3:
+		ability_used = vehicle.try_use_ability_authoritative(slot, peer_id, sequence)
+	else:
+		ability_used = false
+	if not ability_used:
+		NetworkManager.reject_ability(peer_id, sequence)
+	else:
+		_broadcast_vehicle_ability_states()
+
+
+func receive_authoritative_shot(owner_id: int, sequence: int, weapon_index: int, origin: Vector3, direction: Vector3) -> void:
+	if not NetworkManager.is_server and owner_id == NetworkManager.get_local_peer_id() and player != null and is_instance_valid(player):
+		player.reconcile_predicted_fire(sequence, true)
+	if combat != null:
+		combat.receive_authoritative_shot(owner_id, sequence, weapon_index, origin, direction)
+
+
+func apply_network_vehicle_ability_state(peer_id: int, snapshot: Dictionary) -> void:
+	if NetworkManager.is_server:
+		return
+	var vehicle := _get_vehicle_for_peer(peer_id)
+	if vehicle != null:
+		vehicle.apply_network_ability_state(snapshot)
+
+
+func _broadcast_vehicle_ability_states() -> void:
+	if not NetworkManager.is_online or not NetworkManager.is_server:
+		return
+	for vehicle in vehicles:
+		if is_instance_valid(vehicle) and vehicle.network_peer_id > 0:
+			NetworkManager.broadcast_vehicle_ability_state(vehicle.network_peer_id, vehicle.get_network_ability_state())
+
+
+func receive_authoritative_arcane(owner_id: int, sequence: int, origin: Vector3, direction: Vector3) -> void:
+	if combat != null:
+		combat.receive_authoritative_arcane(owner_id, sequence, origin, direction)
+
+
+func reject_predicted_shot(sequence: int) -> void:
+	if combat != null:
+		combat.reject_predicted_shot(sequence)
+	if player != null and is_instance_valid(player):
+		player.reconcile_predicted_fire(sequence, false)
+
+
+func reject_predicted_ability(sequence: int) -> void:
+	if combat != null:
+		combat.reject_predicted_shot(sequence)
+	if player != null and is_instance_valid(player):
+		player.reconcile_predicted_fire(sequence, false)
+		hud.show_toast("Habilidad no disponible", Color("#f87171"))
+
+
+func render_network_explosion(position: Vector3, radius: float, shake: float) -> void:
+	if combat != null:
+		combat.remove_network_mines_near(position, radius)
+	if effects != null:
+		effects.spawn_explosion(position)
+	if audio != null:
+		audio.play_explode()
+	if player != null and is_instance_valid(player):
+		var distance: float = player.global_position.distance_to(position)
+		var falloff: float = clampf(1.0 - distance / maxf(radius * 4.0, 1.0), 0.0, 1.0)
+		if falloff > 0.0:
+			request_camera_shake(shake * falloff)
+
+
+func render_network_wall(center: Vector3, direction: Vector3, lifetime: float) -> void:
+	if combat != null:
+		combat.spawn_network_wall(center, direction, lifetime)
+
+
+func render_network_deployable(kind: String, position: Vector3, velocity: Vector3, lifetime: float) -> void:
+	if combat != null:
+		combat.spawn_network_deployable(kind, position, velocity, lifetime)
+
+
+func _get_vehicle_for_peer(peer_id: int) -> VehicleBody:
+	for vehicle in vehicles:
+		if is_instance_valid(vehicle) and vehicle.network_peer_id == peer_id:
+			return vehicle
+	return null
 
 
 func _sync_hud_selection() -> void:
@@ -499,8 +779,10 @@ func _build_design_props() -> void:
 	RefVisuals.build_elemental_altar(props_root, Vector3(-12.0, 0.0, -10.0), _rune_tex, Color("#38bdf8"))
 	_lightning_arc = RefVisuals.build_lightning_arc(props_root, Vector3(-12.0, 0.6, -10.0), Vector3(-6.0, 4.6, -5.0))
 
-	# Spinning Arcane Portal on East side of plaza
-	_portal_node = RefVisuals.build_arcane_portal(props_root, Vector3(13.5, 2.2, -9.0), -0.6)
+	var teleport_portals := TeleportPortals.new()
+	teleport_portals.name = "TeleportPortals"
+	add_child(teleport_portals)
+	teleport_portals.setup(props_root, terrain)
 
 
 func _spawn_static_box(parent: Node3D, pos: Vector3, sz: Vector3, rot: Vector3, mat: Material) -> StaticBody3D:
@@ -576,6 +858,11 @@ func _clear_vehicles() -> void:
 
 
 func _start_match() -> void:
+	if NetworkManager.is_online and not NetworkManager.is_server:
+		hud.set_network_status("Solo el anfitrión puede iniciar la partida.", true)
+		return
+	if NetworkManager.is_online:
+		NetworkManager.request_start_match(133742, selected_difficulty)
 	score = 0
 	round_num = 1
 	combo_mult = 1.0
@@ -587,19 +874,37 @@ func _start_match() -> void:
 	combat.reset_all()
 	effects.reset_all()
 	world_props.reset_all_props()
+	terrain_damage.reset_all()
 
 	_start_round(true)
 
 
 func _start_round(fresh_player: bool) -> void:
 	var diff: Dictionary = ChoconesConfig.DIFFICULTIES.get(selected_difficulty, ChoconesConfig.DIFFICULTIES["normal"])
-	round_timer = float(diff["round_time"])
+	round_timer = -1.0
 	state = ChoconesConfig.GameState.PLAYING
 
-	if fresh_player or player == null or not is_instance_valid(player):
+	if NetworkManager.is_online and NetworkManager.is_server:
+		if fresh_player:
+			_clear_vehicles()
+			_spawn_network_player(1)
+			for peer_id in NetworkManager.get_connected_peer_ids():
+				_spawn_network_player(peer_id)
+		else:
+			for i in range(vehicles.size() - 1, -1, -1):
+				var old_vehicle: VehicleBody = vehicles[i]
+				if not old_vehicle.is_player:
+					vehicles.remove_at(i)
+					old_vehicle.queue_free()
+			for vehicle in vehicles:
+				if vehicle.is_player:
+					vehicle.heal_percent(35.0)
+					vehicle.energy = 100.0
+					vehicle.current_round = round_num
+	elif not NetworkManager.is_online and (fresh_player or player == null or not is_instance_valid(player)):
 		_clear_vehicles()
 		_spawn_player()
-	else:
+	elif not NetworkManager.is_online:
 		# Keep player progression across rounds, remove old enemy wrecks
 		for i in range(vehicles.size() - 1, -1, -1):
 			var v: VehicleBody = vehicles[i]
@@ -612,7 +917,8 @@ func _start_round(fresh_player: bool) -> void:
 		player.energy = 100.0
 		player.current_round = round_num
 
-	_spawn_enemies(diff)
+	if not NetworkManager.is_online or NetworkManager.is_server:
+		_spawn_enemies(diff)
 
 	# Sync full vehicles_ref to every car and CombatSystem
 	for v in vehicles:
@@ -624,8 +930,105 @@ func _start_round(fresh_player: bool) -> void:
 		terrain.clipmap_target = player
 
 	hud.show_playing()
-	hud.set_skill_level(player.skill_level, skill_xp, ChoconesConfig.XP_PER_LEVEL)
+	if player != null and is_instance_valid(player):
+		hud.set_skill_level(player.skill_level, skill_xp, ChoconesConfig.XP_PER_LEVEL)
 	hud.show_banner("RONDA %d" % round_num, "¡Destruye a los rivales!", 2.4)
+
+
+func _spawn_network_player(peer_id: int) -> void:
+	if _get_vehicle_for_peer(peer_id) != null:
+		return
+	var spawn_pos: Vector3
+	if peer_id == 1:
+		var base_pos: Vector2 = ChoconesConfig.BASES[selected_base]["pos"]
+		spawn_pos = Vector3(base_pos.x, _get_terrain_height(base_pos.x, base_pos.y) + 0.5, base_pos.y)
+	else:
+		spawn_pos = _pick_enemy_spawn(peer_id + 4)
+	var spawn_data := {
+		"peer_id": peer_id,
+		"is_player": true,
+		"position": spawn_pos,
+		"model_index": selected_model,
+		"character_index": selected_character,
+		"build_index": selected_build,
+		"round": round_num,
+	}
+	var spawned: Node = player_spawner.spawn(spawn_data)
+	if spawned is VehicleBody:
+		_register_network_vehicle(spawned as VehicleBody, peer_id)
+
+
+func _create_spawned_vehicle(data: Variant) -> Node:
+	if not data is Dictionary:
+		push_error("MultiplayerSpawner received invalid vehicle data.")
+		return VehicleBody.new()
+	var options: Dictionary = data as Dictionary
+	var peer_id: int = int(options.get("peer_id", 0))
+	var vehicle := VehicleBody.new()
+	vehicle.position = options.get("position", Vector3.ZERO)
+	var toward_center: Vector3 = Vector3(0.0, vehicle.position.y, 0.0) - vehicle.position
+	vehicle.rotation.y = atan2(-toward_center.x, -toward_center.z)
+	vehicle.setup({
+		"is_player": bool(options.get("is_player", false)),
+		"model_index": int(options.get("model_index", 0)),
+		"character_index": int(options.get("character_index", 0)),
+		"build_index": int(options.get("build_index", 0)),
+		"color": options.get("color", Color("#ff4a37")),
+		"mass": float(options.get("mass", 1000.0)),
+		"max_speed": float(options.get("max_speed", 23.0)),
+		"toughness": float(options.get("toughness", 1.0)),
+		"ai_power": float(options.get("ai_power", 20.0)),
+		"terrain": terrain,
+		"effects": effects,
+		"audio": audio,
+		"combat": combat,
+		"world_props": world_props,
+		"vehicles_ref": vehicles,
+		"player_ref": player,
+		"round": int(options.get("round", round_num)),
+	})
+	vehicle.network_peer_id = peer_id
+	vehicle.networked = true
+	vehicle.set_multiplayer_authority(1, true)
+	vehicle.configure_network_synchronizer()
+	call_deferred("_register_network_vehicle", vehicle, peer_id)
+	return vehicle
+
+
+func _register_network_vehicle(vehicle: VehicleBody, peer_id: int) -> void:
+	if not is_instance_valid(vehicle):
+		return
+	vehicle.network_peer_id = peer_id
+	vehicle.networked = true
+	if not vehicles.has(vehicle):
+		vehicles.append(vehicle)
+		_connect_vehicle_signals(vehicle)
+	if peer_id == NetworkManager.get_local_peer_id() and vehicle.is_player:
+		player = vehicle
+		vehicle.freeze = false
+	elif not NetworkManager.is_server:
+		vehicle.freeze = true
+	_refresh_vehicle_references()
+
+
+func _connect_vehicle_signals(vehicle: VehicleBody) -> void:
+	vehicle.vehicle_damaged.connect(_on_vehicle_damaged)
+	vehicle.vehicle_destroyed.connect(_on_vehicle_destroyed)
+	vehicle.vehicle_collision.connect(_on_vehicle_collision)
+	vehicle.status_message.connect(func(txt: String, col: Color) -> void:
+		if vehicle == player:
+			hud.show_toast(txt, col)
+	)
+
+
+func _refresh_vehicle_references() -> void:
+	for vehicle in vehicles:
+		if is_instance_valid(vehicle):
+			vehicle.vehicles_ref = vehicles
+			vehicle.player_ref = player
+	combat.vehicles_ref = vehicles
+	if terrain != null and player != null:
+		terrain.clipmap_target = player
 
 
 func _spawn_player() -> void:
@@ -667,6 +1070,22 @@ func _spawn_enemies(diff: Dictionary) -> void:
 	for i in enemy_count:
 		var preset: Dictionary = ChoconesConfig.ENEMY_PRESETS[i % ChoconesConfig.ENEMY_PRESETS.size()]
 		var spawn_pos: Vector3 = _pick_enemy_spawn(i)
+		if NetworkManager.is_online:
+			player_spawner.spawn({
+				"peer_id": 0,
+				"is_player": false,
+				"position": spawn_pos,
+				"model_index": (selected_model + i + 1) % ChoconesConfig.CAR_MODELS.size(),
+				"character_index": (i + 1) % ChoconesConfig.CHARACTERS.size(),
+				"build_index": i % ChoconesConfig.BUILDS.size(),
+				"color": preset["color"],
+				"mass": float(preset["mass"]),
+				"max_speed": float(preset["max_speed"]) * spd_scale,
+				"toughness": float(preset["toughness"]) * tough_scale,
+				"ai_power": 18.0 + float(round_num) * 1.2,
+				"round": round_num,
+			})
+			continue
 		var e := VehicleBody.new()
 		add_child(e)
 		e.position = spawn_pos
@@ -721,6 +1140,11 @@ func _resume_game() -> void:
 
 
 func _return_to_menu() -> void:
+	if NetworkManager.is_online and not NetworkManager.is_server:
+		NetworkManager.disconnect_from_game()
+		return
+	if NetworkManager.is_server:
+		NetworkManager.match_started = false
 	_set_gameplay_paused(false)
 	_clear_vehicles()
 	combat.reset_all()
@@ -762,9 +1186,43 @@ func _toggle_mute() -> void:
 func _trigger_player_ability(slot: int) -> void:
 	if state != ChoconesConfig.GameState.PLAYING or player == null or not is_instance_valid(player):
 		return
+	if NetworkManager.is_online and not NetworkManager.is_server:
+		var sequence: int = NetworkManager.next_shot_sequence()
+		var ability_id: String = player.ability_ids[slot] if slot < player.ability_ids.size() else ""
+		if slot == 0 and ability_id == "plasma":
+			if not player.predict_weapon_fire(sequence):
+				return
+		NetworkManager.request_ability(sequence, slot, player.get_aim_position())
+		if ability_id == "elemental_orb":
+			var origin: Vector3 = combat.get_weapon_muzzle_position(player)
+			var direction: Vector3 = (player.get_aim_position() - origin).normalized()
+			effects.spawn_muzzle_flash(origin, direction, Color("#38e8c6"))
+			audio.play_magic()
+		else:
+			combat.spawn_shockwave(player.global_position + Vector3(0.0, 0.6, 0.0), Color("#38bdf8"), 0.35, 1.8, 0.2)
+		hud.trigger_reticle_fire()
+		return
 	if player.try_use_ability(slot):
+		_broadcast_vehicle_ability_states()
 		if slot == 0 and player.ability_ids[0] == "plasma":
 			hud.trigger_reticle_fire()
+
+
+func _trigger_universal_ability(slot: int) -> void:
+	if state != ChoconesConfig.GameState.PLAYING or player == null or not is_instance_valid(player):
+		return
+	if slot != -2 and slot != -3:
+		return
+	if NetworkManager.is_online and not NetworkManager.is_server:
+		NetworkManager.request_ability(NetworkManager.next_shot_sequence(), slot, player.get_aim_position())
+		return
+	var ability_used: bool
+	if slot == -2:
+		ability_used = player.try_activate_shield()
+	else:
+		ability_used = player.try_raise_earth_wall(false, player.get_aim_position())
+	if ability_used:
+		_broadcast_vehicle_ability_states()
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -795,6 +1253,9 @@ func _unhandled_input(event: InputEvent) -> void:
 
 		match kev.keycode:
 			KEY_1:
+				if player.try_fire_weapon():
+					hud.trigger_reticle_fire()
+			KEY_G:
 				_trigger_player_ability(0)
 			KEY_2, KEY_E:
 				_trigger_player_ability(1)
@@ -805,6 +1266,10 @@ func _unhandled_input(event: InputEvent) -> void:
 					hud.trigger_reticle_fire()
 			KEY_5, KEY_F:
 				player.start_healing()
+			KEY_H:
+				_trigger_universal_ability(-2)
+			KEY_B:
+				_trigger_universal_ability(-3)
 			KEY_R:
 				player.start_reload()
 			KEY_TAB, KEY_Z:
@@ -816,7 +1281,8 @@ func _unhandled_input(event: InputEvent) -> void:
 			return
 		match mb.button_index:
 			MOUSE_BUTTON_LEFT:
-				_trigger_player_ability(0)
+				if player.try_fire_weapon():
+					hud.trigger_reticle_fire()
 			MOUSE_BUTTON_RIGHT:
 				_trigger_player_ability(1)
 			MOUSE_BUTTON_WHEEL_UP:
@@ -839,9 +1305,6 @@ func _process(delta: float) -> void:
 		_fire_tornado_node.rotate_y(delta * 3.8)
 		if effects != null and randf() < delta * 22.0:
 			effects.spawn_spark(_fire_tornado_node.global_position + Vector3(randf_range(-1.2, 1.2), randf_range(0.5, 4.5), randf_range(-1.2, 1.2)), 0.5, 3.6, Color("#f97316"))
-	if _portal_node != null and is_instance_valid(_portal_node):
-		if _portal_node.get_child_count() > 0:
-			(_portal_node.get_child(0) as Node3D).rotate_y(delta * 2.0)
 	if _lightning_arc != null and is_instance_valid(_lightning_arc):
 		_lightning_cd -= delta
 		if _lightning_cd <= 0.0:
@@ -861,6 +1324,20 @@ func _process(delta: float) -> void:
 	if not paused:
 		world_props.update_regen(delta)
 		world_props.set_wind(weather.wind_strength)
+	if NetworkManager.is_online and NetworkManager.is_server:
+		_network_snapshot_timer -= delta
+		if _network_snapshot_timer <= 0.0:
+			_network_snapshot_timer = 0.1
+			NetworkManager.broadcast_match_state(
+				state,
+				round_num,
+				round_timer,
+				score,
+				best_score,
+				combo_mult,
+				combo_timer,
+				selected_difficulty
+			)
 
 	match state:
 		ChoconesConfig.GameState.MENU, ChoconesConfig.GameState.OVER:
@@ -886,19 +1363,19 @@ func _process(delta: float) -> void:
 
 
 func _update_playing(delta: float) -> void:
-	round_timer = maxf(0.0, round_timer - delta)
-	if round_timer <= 0.0:
-		_trigger_game_over("TIEMPO AGOTADO")
-		return
+	if player != null and (not is_instance_valid(player) or not player.is_inside_tree()):
+		player = null
 
 	if combo_timer > 0.0:
 		combo_timer -= delta
 		if combo_timer <= 0.0:
 			combo_mult = 1.0
 
+	_update_camera(delta)
+
 	if player != null and is_instance_valid(player) and player.alive:
-		_update_player_controls(delta)
 		_update_mouse_aim()
+		_update_player_controls(delta)
 		var spd: float = Vector2(player.linear_velocity.x, player.linear_velocity.z).length()
 		audio.update_engine(spd, player.boosting, true)
 	else:
@@ -911,8 +1388,6 @@ func _update_playing(delta: float) -> void:
 			if v.alive and not v.is_player:
 				enemies_alive += 1
 
-	_update_camera(delta)
-
 	hud.update_hud(
 		score, best_score, round_num, round_timer,
 		enemies_alive, combo_mult, combo_timer > 0.0,
@@ -921,13 +1396,15 @@ func _update_playing(delta: float) -> void:
 		weather.get_weather_name(), camera
 	)
 	var biome_name: String = ""
-	if player != null and is_instance_valid(player):
+	if player != null and is_instance_valid(player) and player.is_inside_tree():
 		biome_name = String(TerrainSetup.get_surface_at(player.global_position.x, player.global_position.z)["name"])
 	hud.set_map_status(world_props.get_broken_count(), biome_name)
-	if player != null and is_instance_valid(player):
+	if player != null and is_instance_valid(player) and player.is_inside_tree():
 		hud.set_skill_level(player.skill_level, skill_xp, ChoconesConfig.XP_PER_LEVEL)
 
 	if enemies_alive == 0 and state == ChoconesConfig.GameState.PLAYING:
+		if NetworkManager.is_online and not NetworkManager.is_server:
+			return
 		state = ChoconesConfig.GameState.TRANSITION
 		transition_timer = 2.4
 		audio.play_round_clear()
@@ -961,30 +1438,66 @@ func _update_player_controls(delta: float) -> void:
 		boost_fuel = minf(100.0, boost_fuel + ChoconesConfig.BOOST_RECHARGE * delta)
 
 	# Continuous fire if holding LMB or [1] with rapid-fire weapons (e.g. Gatling)
-	player.fire_held = (Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) or Input.is_key_pressed(KEY_1)) and player.ability_ids[0] == "plasma"
+	player.fire_held = Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) or Input.is_key_pressed(KEY_1)
 	if player.fire_held:
 		if player.try_fire_weapon():
 			hud.trigger_reticle_fire()
+	if NetworkManager.is_online and not NetworkManager.is_server:
+		NetworkManager.send_input(
+			NetworkManager.next_input_sequence(),
+			player.ctrl_throttle,
+			player.ctrl_steer,
+			player.ctrl_brake,
+			player.ctrl_handbrake,
+			player.boosting,
+			player.get_aim_position(),
+			player.active_weapon
+		)
 
 
 func _update_mouse_aim() -> void:
-	if camera == null or player == null or not is_instance_valid(player):
+	if camera == null or player == null or not is_instance_valid(player) or not player.is_inside_tree():
 		return
-	var mp: Vector2 = get_viewport().get_mouse_position()
-	var ro: Vector3 = camera.project_ray_origin(mp)
-	var rd: Vector3 = camera.project_ray_normal(mp)
-	var plane_y: float = player.global_position.y + 0.9
-	if absf(rd.y) > 0.001:
-		var t: float = (plane_y - ro.y) / rd.y
-		if t > 0.0 and t < 250.0:
-			player.aim_world_pos = ro + rd * t
-			player.has_mouse_aim = true
-			return
-	player.has_mouse_aim = false
+	var ray_origin: Vector3 = camera.project_ray_origin(get_viewport().get_mouse_position())
+	var ray_direction: Vector3 = camera.project_ray_normal(get_viewport().get_mouse_position()).normalized()
+	var muzzle_origin: Vector3 = combat.get_weapon_muzzle_position(player)
+	player.aim_world_pos = _get_mouse_aim_point(ray_origin, ray_direction, muzzle_origin)
+	player.has_mouse_aim = true
+
+
+func _get_mouse_aim_point(ray_origin: Vector3, ray_direction: Vector3, muzzle_origin: Vector3) -> Vector3:
+	var ray_length: float = ChoconesConfig.PROJECTILE_MAX_RANGE * 2.0
+	var ray_query := PhysicsRayQueryParameters3D.create(
+		ray_origin,
+		ray_origin + ray_direction * ray_length,
+		ChoconesConfig.COLLISION_MASK_VEHICLE,
+		[player.get_rid()]
+	)
+	ray_query.collide_with_areas = false
+	var hit: Dictionary = get_world_3d().direct_space_state.intersect_ray(ray_query)
+	var aim_point: Vector3
+	if not hit.is_empty():
+		aim_point = hit["position"]
+	else:
+		var aim_plane_y: float = player.global_position.y + 0.95
+		var plane_distance: float = INF
+		if absf(ray_direction.y) > 0.001:
+			plane_distance = (aim_plane_y - ray_origin.y) / ray_direction.y
+		if plane_distance > 0.0 and plane_distance <= ray_length:
+			aim_point = ray_origin + ray_direction * plane_distance
+		else:
+			aim_point = ray_origin + ray_direction * ray_length
+
+	var shot_vector: Vector3 = aim_point - muzzle_origin
+	if shot_vector.length_squared() < 0.001:
+		shot_vector = ray_direction
+	if shot_vector.length() > ChoconesConfig.PROJECTILE_MAX_RANGE:
+		aim_point = muzzle_origin + shot_vector.normalized() * ChoconesConfig.PROJECTILE_MAX_RANGE
+	return aim_point
 
 
 func _update_camera(delta: float) -> void:
-	if player == null or not is_instance_valid(player):
+	if player == null or not is_instance_valid(player) or not player.is_inside_tree():
 		return
 	var fwd: Vector3 = -player.global_transform.basis.z
 	fwd.y = 0.0
@@ -1053,11 +1566,15 @@ func _on_player_hit_confirmed() -> void:
 
 
 func _on_vehicle_damaged(vehicle: VehicleBody, amount: float, world_pos: Vector3) -> void:
+	if NetworkManager.is_online and not NetworkManager.is_server:
+		return
 	if amount >= 3.0 and not vehicle.is_player:
 		hud.spawn_float_text("-%d" % int(round(amount)), world_pos + Vector3(0.0, 1.6, 0.0), camera)
 
 
 func _on_vehicle_destroyed(vehicle: VehicleBody, by_player: bool, world_pos: Vector3) -> void:
+	if NetworkManager.is_online and not NetworkManager.is_server:
+		return
 	combat.spawn_explosion(world_pos, vehicle, 5.5, 18.0, 12.0, 0.6)
 	effects.spawn_wreck(world_pos, vehicle.rotation.y)
 	combat.clear_owner_refs(vehicle)
@@ -1098,6 +1615,8 @@ func _grant_player_xp(amount: int) -> void:
 
 
 func _on_vehicle_collision(a: VehicleBody, b: Node3D, contact_pos: Vector3, closing_speed: float) -> void:
+	if NetworkManager.is_online and not NetworkManager.is_server:
+		return
 	if a == null or not is_instance_valid(a) or not a.alive:
 		return
 
@@ -1113,6 +1632,7 @@ func _on_vehicle_collision(a: VehicleBody, b: Node3D, contact_pos: Vector3, clos
 			return
 		_pair_hit_cd[pair_key] = now
 		_resolve_car_crash(a, other, contact_pos, closing_speed)
+		_broadcast_vehicle_ability_states()
 	else:
 		if b.name == "OpenWorldTerrainCollision" or closing_speed < 5.5:
 			return

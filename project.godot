@@ -10,6 +10,10 @@ run/main_scene="res://scenes/ChoconesArena.tscn"
 config/features=PackedStringArray("4.6", "Mobile")
 config/icon="res://icon.png"
 
+[autoload]
+
+NetworkManager="*res://scripts/network_manager.gd"
+
 [rendering]
 
 renderer/rendering_method="mobile"

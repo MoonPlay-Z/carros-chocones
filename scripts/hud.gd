@@ -15,6 +15,8 @@ signal build_selected(idx: int)
 signal difficulty_selected(diff_key: String)
 signal weapon_selected(idx: int)
 signal ability_pressed(slot: int)
+signal shield_pressed
+signal wall_pressed
 signal heal_pressed
 signal arcane_pressed
 signal reload_pressed
@@ -22,6 +24,9 @@ signal camera_pressed
 signal weather_pressed
 signal mute_pressed
 signal pause_pressed
+signal host_requested(port: int)
+signal join_requested(address: String, port: int)
+signal disconnect_requested
 
 var debug_visible: bool = false
 
@@ -46,6 +51,12 @@ var _menu_build_desc: Label
 var _menu_diff_btn: Button
 var _menu_best_lbl: Label
 var _menu_profile_lbl: Label
+var _network_status_lbl: Label
+var _network_address_input: LineEdit
+var _network_port_input: LineEdit
+var _network_host_btn: Button
+var _network_join_btn: Button
+var _network_disconnect_btn: Button
 
 var _sel_model: int = 0
 var _sel_char: int = 0
@@ -78,6 +89,8 @@ var _map_status_lbl: Label
 var _slot_btns: Array[Button] = []
 var _slot_bars: Array[ProgressBar] = []
 var _arcane_btn: Button
+var _shield_btn: Button
+var _wall_btn: Button
 var _heal_btn: Button
 
 var _banner_box: PanelContainer
@@ -395,9 +408,9 @@ func _build_playing_hud() -> void:
 	var ab_panel := PanelContainer.new()
 	ab_panel.add_theme_stylebox_override("panel", _make_panel_style(Color(0.06, 0.09, 0.14, 0.80), Color(0.28, 0.56, 0.86, 0.55), 8))
 	ab_panel.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
-	ab_panel.offset_left = 304
-	ab_panel.offset_right = -240
-	ab_panel.offset_top = -94
+	ab_panel.offset_left = 180
+	ab_panel.offset_right = -180
+	ab_panel.offset_top = -126
 	ab_panel.offset_bottom = -12
 	_play_layer.add_child(ab_panel)
 
@@ -408,10 +421,10 @@ func _build_playing_hud() -> void:
 	var wrow := HBoxContainer.new()
 	wrow.add_theme_constant_override("separation", 8)
 	ab_vb.add_child(wrow)
-	_weapon_lbl = _make_label("ARMA: PLASMA 12/12 [TAB/R]", 13, Color("#38bdf8"))
+	_weapon_lbl = _make_label("ARMA: PLASMA 12/12 [TAB/Z]", 13, Color("#38bdf8"))
 	wrow.add_child(_weapon_lbl)
 	var switch_btn := Button.new()
-	switch_btn.text = "ARMA [TAB]"
+	switch_btn.text = "ARMA [TAB/Z]"
 	switch_btn.pressed.connect(func() -> void: weapon_selected.emit(-1))
 	wrow.add_child(switch_btn)
 	var reload_btn := Button.new()
@@ -425,7 +438,7 @@ func _build_playing_hud() -> void:
 
 	_slot_btns.clear()
 	_slot_bars.clear()
-	var key_tags: Array[String] = ["[1/LMB]", "[2/E/RMB]", "[3/Q]"]
+	var key_tags: Array[String] = ["[G]", "[2/E/RMB]", "[3/Q]"]
 	for s in 3:
 		var sv := VBoxContainer.new()
 		sv.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -450,6 +463,22 @@ func _build_playing_hud() -> void:
 	_heal_btn.text = "[5/F] Curar"
 	_heal_btn.pressed.connect(func() -> void: heal_pressed.emit())
 	slot_row.add_child(_heal_btn)
+
+	var universal_row := HBoxContainer.new()
+	universal_row.add_theme_constant_override("separation", 8)
+	ab_vb.add_child(universal_row)
+
+	_shield_btn = Button.new()
+	_shield_btn.text = "[H] Campo de fuerza"
+	_shield_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_shield_btn.pressed.connect(func() -> void: shield_pressed.emit())
+	universal_row.add_child(_shield_btn)
+
+	_wall_btn = Button.new()
+	_wall_btn.text = "[B] Muro"
+	_wall_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_wall_btn.pressed.connect(func() -> void: wall_pressed.emit())
+	universal_row.add_child(_wall_btn)
 
 	# Center banner & toast
 	_banner_box = PanelContainer.new()
@@ -657,6 +686,64 @@ func _build_menu_panel() -> void:
 	)
 	nav_vb.add_child(_menu_diff_btn)
 
+	var network_title := _make_label("MULTIJUGADOR · UDP", 12, Color("#38bdf8"))
+	nav_vb.add_child(network_title)
+
+	_network_address_input = LineEdit.new()
+	_network_address_input.placeholder_text = "IP del anfitrión"
+	_network_address_input.text = "127.0.0.1"
+	_network_address_input.custom_minimum_size = Vector2(0, 30)
+	nav_vb.add_child(_network_address_input)
+
+	var network_row := HBoxContainer.new()
+	network_row.add_theme_constant_override("separation", 6)
+	nav_vb.add_child(network_row)
+
+	_network_port_input = LineEdit.new()
+	_network_port_input.text = "8910"
+	_network_port_input.placeholder_text = "Puerto"
+	_network_port_input.custom_minimum_size = Vector2(72, 30)
+	_network_port_input.max_length = 5
+	_network_port_input.alignment = HORIZONTAL_ALIGNMENT_CENTER
+	network_row.add_child(_network_port_input)
+
+	_network_host_btn = Button.new()
+	_network_host_btn.text = "HOST"
+	_network_host_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_network_host_btn.custom_minimum_size = Vector2(0, 30)
+	_network_host_btn.pressed.connect(func() -> void:
+		var port_value: int = _network_port_input.text.to_int()
+		if port_value < 1 or port_value > 65535:
+			set_network_status("Puerto inválido (1–65535).", false)
+			return
+		host_requested.emit(port_value)
+	)
+	network_row.add_child(_network_host_btn)
+
+	_network_join_btn = Button.new()
+	_network_join_btn.text = "UNIRSE"
+	_network_join_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_network_join_btn.custom_minimum_size = Vector2(0, 30)
+	_network_join_btn.pressed.connect(func() -> void:
+		var port_value: int = _network_port_input.text.to_int()
+		if port_value < 1 or port_value > 65535 or _network_address_input.text.strip_edges().is_empty():
+			set_network_status("Revisa la IP y el puerto.", false)
+			return
+		join_requested.emit(_network_address_input.text.strip_edges(), port_value)
+	)
+	network_row.add_child(_network_join_btn)
+
+	_network_disconnect_btn = Button.new()
+	_network_disconnect_btn.text = "DESCONECTAR"
+	_network_disconnect_btn.custom_minimum_size = Vector2(0, 27)
+	_network_disconnect_btn.visible = false
+	_network_disconnect_btn.pressed.connect(func() -> void: disconnect_requested.emit())
+	nav_vb.add_child(_network_disconnect_btn)
+
+	_network_status_lbl = _make_label("Sin conexión · modo local", 11, Color("#94a3b8"))
+	_network_status_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	nav_vb.add_child(_network_status_lbl)
+
 	var quit_btn := Button.new()
 	quit_btn.text = "SALIR DEL JUEGO"
 	quit_btn.custom_minimum_size = Vector2(0, 34)
@@ -686,8 +773,10 @@ func _build_menu_panel() -> void:
 	var cfg_panel := PanelContainer.new()
 	cfg_panel.add_theme_stylebox_override("panel", _make_panel_style(Color(0.035, 0.075, 0.13, 0.92), Color("#38bdf8"), 12))
 	cfg_panel.set_anchors_preset(Control.PRESET_CENTER_RIGHT)
-	cfg_panel.offset_left = -380
-	cfg_panel.offset_right = -20
+	var viewport_width: float = get_viewport().get_visible_rect().size.x
+	var cfg_width: float = clampf(viewport_width * 0.30, 280.0, 400.0)
+	cfg_panel.offset_left = -cfg_width - 24.0
+	cfg_panel.offset_right = -24.0
 	cfg_panel.offset_top = -155
 	cfg_panel.offset_bottom = 170
 	_menu_panel.add_child(cfg_panel)
@@ -744,6 +833,9 @@ func _build_menu_panel() -> void:
 
 	_menu_build_desc = _make_label("", 13, Color("#cbd5e1"))
 	_menu_build_desc.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_menu_build_desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_menu_build_desc.custom_minimum_size = Vector2(0, 32)
+	_menu_build_desc.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	vb.add_child(_menu_build_desc)
 
 	# Bottom keybind hint strip (pantalla menu.jpeg)
@@ -757,7 +849,7 @@ func _build_menu_panel() -> void:
 	_menu_panel.add_child(bot_bar)
 
 	var controls_lbl := _make_label(
-		"[ENTER] INICIAR  |  [WASD/Flechas] CONDUCIR  |  [1/LMB] ARMA  |  [2/E/RMB] TÁCTICA  |  [3/Q] ULTIMATE  |  [4] ORBE  |  [5/F] CURAR  |  [C] CÁMARA  |  [T] CLIMA",
+		"[ENTER] INICIAR  |  [WASD/Flechas] CONDUCIR  |  [MOUSE] APUNTAR AL RETÍCULO  |  [1/LMB] DISPARAR  |  [G/2/E/3/Q] HABILIDADES  |  [H] CAMPO  |  [B] MURO  |  [4] ORBE  |  [5/F] CURAR  |  [C] CÁMARA  |  [T] CLIMA",
 		11, Color("#94a3b8")
 	)
 	controls_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -766,14 +858,14 @@ func _build_menu_panel() -> void:
 
 func _make_selector_row(title: String, on_prev: Callable, on_next: Callable) -> Dictionary:
 	var hb := HBoxContainer.new()
-	hb.add_theme_constant_override("separation", 10)
+	hb.add_theme_constant_override("separation", 6)
 	var t_lbl := _make_label(title, 14, Color("#94a3b8"))
-	t_lbl.custom_minimum_size = Vector2(140, 0)
+	t_lbl.custom_minimum_size = Vector2(96, 0)
 	hb.add_child(t_lbl)
 
 	var prev_btn := Button.new()
 	prev_btn.text = "◀"
-	prev_btn.custom_minimum_size = Vector2(40, 32)
+	prev_btn.custom_minimum_size = Vector2(34, 32)
 	_style_menu_button(prev_btn)
 	prev_btn.pressed.connect(on_prev)
 	hb.add_child(prev_btn)
@@ -781,11 +873,13 @@ func _make_selector_row(title: String, on_prev: Callable, on_next: Callable) -> 
 	var val_lbl := _make_label("-", 15, Color.WHITE)
 	val_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	val_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	val_lbl.clip_text = true
+	val_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	hb.add_child(val_lbl)
 
 	var next_btn := Button.new()
 	next_btn.text = "▶"
-	next_btn.custom_minimum_size = Vector2(40, 32)
+	next_btn.custom_minimum_size = Vector2(34, 32)
 	_style_menu_button(next_btn)
 	next_btn.pressed.connect(on_next)
 	hb.add_child(next_btn)
@@ -897,8 +991,11 @@ func update_hud(score: int, best: int, round_num: int, timer_sec: float,
 	weather_name: String, camera: Camera3D) -> void:
 
 	_top_round_lbl.text = "RONDA %d" % round_num
-	var secs: int = maxi(0, int(ceil(timer_sec)))
-	_top_timer_lbl.text = "%02d:%02d" % [secs / 60, secs % 60]
+	if timer_sec < 0.0:
+		_top_timer_lbl.text = "SIN LÍMITE"
+	else:
+		var secs: int = maxi(0, int(ceil(timer_sec)))
+		_top_timer_lbl.text = "%02d:%02d" % [secs / 60, secs % 60]
 	_top_score_lbl.text = "PTS %d (REC %d)" % [score, best]
 	_top_enemies_lbl.text = "RIVALES: %d" % enemies_left
 	_top_combo_lbl.text = ("COMBO x%.1f" % combo_mult) if combo_active and combo_mult > 1.05 else ""
@@ -932,11 +1029,11 @@ func update_hud(score: int, best: int, round_num: int, timer_sec: float,
 		elif player.active_weapon == 1 and player.gatling_heat > 0.0:
 			_weapon_lbl.text = "%s %d/%d CALOR %.0f%%" % [wcfg["short"], player.get_current_ammo(), player.get_current_max_ammo(), player.gatling_heat / float(wcfg["overheat_seconds"]) * 100.0]
 		else:
-			_weapon_lbl.text = "%s %d/%d [TAB/R]" % [wcfg["short"], player.get_current_ammo(), player.get_current_max_ammo()]
+			_weapon_lbl.text = "%s %d/%d [TAB/Z]" % [wcfg["short"], player.get_current_ammo(), player.get_current_max_ammo()]
 		_weapon_lbl.add_theme_color_override("font_color", wcfg["color"])
 		_reticle.reticle_color = wcfg["color"]
 
-		var key_tags: Array[String] = ["[1]", "[2/E]", "[3/Q]"]
+		var key_tags: Array[String] = ["[G]", "[2/E]", "[3/Q]"]
 		for s in 3:
 			if s < player.ability_ids.size():
 				var ab: Dictionary = AbilitySystem.data(player.ability_ids[s])
@@ -958,6 +1055,24 @@ func update_hud(score: int, best: int, round_num: int, timer_sec: float,
 
 		_arcane_btn.text = "[4] Orbe" if player.cd_arcane <= 0.05 else "[4] %.1fs" % player.cd_arcane
 		_heal_btn.text = "[5/F] Curar" if player.cd_heal <= 0.05 else "[5/F] %.1fs" % player.cd_heal
+		if player.shield_timer > 0.05 and player.shield_hp > 0.0:
+			_shield_btn.text = "[H] Campo %.1fs / %d HP" % [player.shield_timer, int(ceil(player.shield_hp))]
+		elif player.cd_shield > 0.05:
+			_shield_btn.text = "[H] Campo %.1fs" % player.cd_shield
+		else:
+			_shield_btn.text = "[H] Campo de fuerza"
+		_shield_btn.disabled = (
+			not player.alive
+			or player.cd_shield > 0.05
+			or player.shield_timer > 0.05
+			or player.energy < ChoconesConfig.SHIELD_COST
+		)
+		_wall_btn.text = "[B] Muro %.1fs" % player.cd_earth if player.cd_earth > 0.05 else "[B] Invocar muro"
+		_wall_btn.disabled = (
+			not player.alive
+			or player.cd_earth > 0.05
+			or player.energy < ChoconesConfig.EARTH_WALL_COST
+		)
 
 		if _radar != null:
 			_radar.player_pos = player.global_position
@@ -1043,6 +1158,22 @@ func update_selection_info(car: Dictionary, pilot: Dictionary, base: Dictionary,
 func set_best_score(best: int) -> void:
 	if _menu_best_lbl != null:
 		_menu_best_lbl.text = "MEJOR PUNTUACIÓN: %d" % best
+
+
+func set_network_status(message: String, connected: bool) -> void:
+	if _network_status_lbl == null:
+		return
+	_network_status_lbl.text = message
+	_network_status_lbl.add_theme_color_override(
+		"font_color",
+		Color("#4ade80") if connected else Color("#94a3b8")
+	)
+	if _network_host_btn != null:
+		_network_host_btn.disabled = connected
+	if _network_join_btn != null:
+		_network_join_btn.disabled = connected
+	if _network_disconnect_btn != null:
+		_network_disconnect_btn.visible = connected
 
 
 func set_muted(muted: bool) -> void:

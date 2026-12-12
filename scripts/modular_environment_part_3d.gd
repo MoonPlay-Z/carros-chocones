@@ -12,6 +12,7 @@ var hp: float = 40.0
 var is_destroyed: bool = false
 var is_supported: bool = true
 var regen_timer: float = 0.0
+var network_id: int = -1
 
 var _initial_transform: Transform3D
 var _collision_shape: CollisionShape3D
@@ -73,6 +74,8 @@ func damage_part(
 		impact_direction: Vector3,
 		source_entity: Node = null
 ) -> void:
+	if NetworkManager.is_online and not NetworkManager.is_server:
+		return
 	if amount <= 0.0 or is_destroyed:
 		return
 
@@ -92,6 +95,33 @@ func damage_part(
 	_collision_shape.set_deferred("disabled", true)
 	visible = false
 	part_destroyed.emit(self, source_entity, impact_direction)
+
+
+func apply_network_state(
+		new_hp: float,
+		destroyed: bool,
+		supported: bool,
+		impact_direction: Vector3,
+		world_transform: Transform3D,
+		linear: Vector3,
+		angular: Vector3,
+		remaining_regen: float
+) -> void:
+	hp = clampf(new_hp, 0.0, max_hp)
+	is_destroyed = destroyed
+	is_supported = supported
+	regen_timer = maxf(remaining_regen, 0.0)
+	global_transform = world_transform
+	linear_velocity = linear
+	angular_velocity = angular
+	freeze = destroyed or supported
+	visible = not destroyed
+	collision_layer = 0 if destroyed else ChoconesConfig.COLLISION_LAYER_ENVIRONMENT
+	collision_mask = 0 if destroyed else ChoconesConfig.COLLISION_MASK_VEHICLE
+	if _collision_shape != null:
+		_collision_shape.set_deferred("disabled", destroyed)
+	if _visual != null:
+		_visual.scale = _visual_scale
 
 
 func lose_support(impact_direction: Vector3) -> void:

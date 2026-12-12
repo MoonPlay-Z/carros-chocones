@@ -4,11 +4,11 @@
 [ext_resource type="Terrain3DMaterial" path="res://materials/terrain_mobile.tres" id="2_material"]
 
 [sub_resource type="ProceduralSkyMaterial" id="ProceduralSkyMaterial_sky"]
-sky_top_color = Color(0.14, 0.42, 0.78, 1)
-sky_horizon_color = Color(0.56, 0.76, 0.90, 1)
-sky_curve = 0.14
-ground_bottom_color = Color(0.14, 0.18, 0.12, 1)
-ground_horizon_color = Color(0.45, 0.56, 0.48, 1)
+sky_top_color = Color(0.20, 0.52, 0.84, 1)
+sky_horizon_color = Color(0.72, 0.84, 0.94, 1)
+sky_curve = 0.18
+ground_bottom_color = Color(0.12, 0.17, 0.14, 1)
+ground_horizon_color = Color(0.48, 0.61, 0.50, 1)
 sun_angle_max = 22.0
 sun_curve = 0.12
 
@@ -22,11 +22,14 @@ ambient_light_source = 3
 ambient_light_energy = 0.85
 tonemap_mode = 3
 fog_enabled = true
-fog_light_color = Color(0.58, 0.74, 0.86, 1)
-fog_density = 0.0026
+fog_light_color = Color(0.66, 0.78, 0.87, 1)
+fog_density = 0.0018
 
 [node name="ChoconesArena" type="Node3D"]
 script = ExtResource("1_game")
+
+[node name="PlayersSpawner" type="MultiplayerSpawner" parent="."]
+spawn_path = NodePath("..")
 
 [node name="Camera3D" type="Camera3D" parent="."]
 transform = Transform3D(1, 0, 0, 0, 0.9, 0.435, 0, -0.435, 0.9, 0, 14, 22)

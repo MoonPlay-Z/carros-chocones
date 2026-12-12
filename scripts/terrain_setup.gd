@@ -188,6 +188,7 @@ static func configure_terrain(terrain: Terrain3D, camera: Camera3D, target: Node
 		terrain_body.collision_layer = ChoconesConfig.COLLISION_LAYER_WORLD
 		terrain_body.collision_mask = 0
 		var col := CollisionShape3D.new()
+		col.name = "TerrainHeightShape"
 		var hshape := HeightMapShape3D.new()
 		hshape.map_width = TERRAIN_SIZE
 		hshape.map_depth = TERRAIN_SIZE

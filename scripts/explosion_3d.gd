@@ -42,7 +42,10 @@ func detonate() -> void:
 	if _detonated:
 		return
 	_detonated = true
-	_apply_area_effect()
+	if not NetworkManager.is_online or NetworkManager.is_server:
+		_apply_area_effect()
+		if NetworkManager.is_online:
+			NetworkManager.broadcast_explosion(global_position, radius, camera_shake)
 
 	if effects != null and effects.has_method("spawn_explosion"):
 		effects.call("spawn_explosion", global_position)
@@ -52,6 +55,8 @@ func detonate() -> void:
 
 
 func _apply_area_effect() -> void:
+	if NetworkManager.is_online and not NetworkManager.is_server:
+		return
 	if damage <= 0.0 and impulse <= 0.0:
 		return
 

@@ -1,7 +1,7 @@
 class_name ChoconesConfig
 extends RefCounted
 
-## Central configuration: open world, 4 weapons, numeric abilities [1..5], health/healing,
+## Central configuration: open world, weapons, numeric abilities [1..5], health/healing,
 ## destructible/regenerating props, weather presets, and 3D vehicle layouts.
 
 enum GameState { MENU, PLAYING, PAUSED, TRANSITION, OVER }
@@ -24,7 +24,7 @@ const VEHICLE_WIDTH: float = 2.0
 const VEHICLE_HEIGHT: float = 1.4
 const COMBAT_COLLISION_SCALE: float = 1.5
 const ABILITY_MAX_RANGE: float = 20.0
-const PROJECTILE_MAX_RANGE: float = 90.0
+const PROJECTILE_MAX_RANGE: float = WORLD_HALF * 2.0 * 1.41421356237
 
 # Health & Damage
 const PLAYER_MAX_HEALTH: float = 200.0
@@ -47,31 +47,44 @@ const WEAPONS: Array[Dictionary] = [
 	{
 		"id": 0, "name": "Cañón de Plasma", "short": "PLASMA",
 		"max_ammo": 12, "reload": 1.8, "cooldown": 0.35, "cost": 0.0,
-		"damage": 9.0, "speed": 48.0, "range": 45.0, "range_life": 0.94,
-		"pellets": 1, "spread": 0.01, "wall_mult": 1.5, "recoil": 0.5,
+		"damage": 9.0, "speed": 48.0, "range": PROJECTILE_MAX_RANGE, "range_life": 0.94,
+		"pellets": 1, "spread": 0.0, "wall_mult": 1.5, "recoil": 0.5,
 		"explosive": true, "explosion_radius": 2.8, "explosion_damage_scale": 0.35,
+		"surface_radius": 2.2, "surface_depth": 0.14, "surface_rim": 0.05,
 		"color": Color("#38bdf8"), "reticle": "plasma"
 	},
 	{
 		"id": 1, "name": "Gatling", "short": "GATLING",
 		"max_ammo": 45, "reload": 2.4, "cooldown": 0.12, "cost": 0.0,
-		"damage": 3.0, "speed": 58.0, "range": 28.0, "range_life": 0.48,
-		"pellets": 1, "spread": 0.015, "spread_growth": 0.055, "overheat_seconds": 4.0, "overheat_lockout": 1.6,
+		"damage": 3.0, "speed": 58.0, "range": PROJECTILE_MAX_RANGE, "range_life": 0.48,
+		"pellets": 1, "spread": 0.0, "spread_growth": 0.0, "overheat_seconds": 4.0, "overheat_lockout": 1.6,
+		"surface_radius": 1.4, "surface_depth": 0.08, "surface_rim": 0.02,
 		"color": Color("#facc15"), "reticle": "gatling"
 	},
 	{
 		"id": 2, "name": "Escopeta de Dispersión", "short": "ESCOPETA",
 		"max_ammo": 6, "reload": 2.2, "cooldown": 1.1, "cost": 0.0,
-		"damage": 5.0, "speed": 40.0, "range": 14.0, "range_life": 0.35,
+		"damage": 5.0, "speed": 40.0, "range": PROJECTILE_MAX_RANGE, "range_life": 0.35,
 		"pellets": 8, "spread": 0.218, "knockback": 12.0,
+		"surface_radius": 1.5, "surface_depth": 0.09, "surface_rim": 0.02,
 		"color": Color("#fb923c"), "reticle": "shotgun"
 	},
 	{
 		"id": 3, "name": "Railgun", "short": "RAILGUN",
 		"max_ammo": 4, "reload": 2.6, "cooldown": 1.6, "cost": 0.0,
-		"damage": 38.0, "speed": 120.0, "range": 90.0, "range_life": 0.75,
+		"damage": 38.0, "speed": 120.0, "range": PROJECTILE_MAX_RANGE, "range_life": 0.75,
 		"pellets": 1, "spread": 0.0, "pierce_walls": 1, "charge": 0.4,
+		"surface_radius": 2.8, "surface_depth": 0.34, "surface_rim": 0.08,
 		"color": Color("#f43f5e"), "reticle": "railgun"
+	},
+	{
+		"id": 4, "name": "Cohete de Impacto", "short": "COHETE",
+		"max_ammo": 5, "reload": 2.8, "cooldown": 1.0, "cost": 0.0,
+		"damage": 24.0, "speed": 34.0, "range": PROJECTILE_MAX_RANGE, "range_life": 1.65,
+		"pellets": 1, "spread": 0.0, "knockback": 18.0,
+		"explosive": true, "explosion_radius": 5.2, "explosion_damage_scale": 0.8,
+		"surface_radius": 6.5, "surface_depth": 0.8, "surface_rim": 0.22,
+		"color": Color("#fb4f1f"), "reticle": "rocket"
 	},
 ]
 
@@ -91,9 +104,29 @@ const MAX_WALLS_PER_OWNER: int = 4
 # Ability [4]: Arcane Magic Orb
 const ARCANE_COOLDOWN: float = 7.0
 const ARCANE_COST: float = 28.0
-const ARCANE_DAMAGE: float = 22.0
+const ARCANE_DAMAGE: float = 55.0
 const ARCANE_RADIUS: float = 7.0
 const ARCANE_SPEED: float = 28.0
+const ARCANE_TRAIL_SPACING: float = 7.0
+const ARCANE_TRAIL_RADIUS: float = 4.4
+const ARCANE_TRAIL_DEPTH: float = 0.65
+const ARCANE_TRAIL_RIM: float = 0.12
+const ELEMENTAL_ORB_SPEED: float = 34.0
+const ELEMENTAL_ORB_DAMAGE: float = 19.0
+const ELEMENTAL_ORB_RADIUS: float = 4.0
+const ELEMENTAL_ORB_LIFETIME: float = 2.2
+const SEISMIC_WAVE_RADIUS: float = 9.0
+const SEISMIC_WAVE_DAMAGE: float = 16.0
+const SEISMIC_WAVE_PUSH: float = 15.0
+const HOLOGRAM_LIFETIME: float = 5.0
+const HOLOGRAM_RADIUS: float = 8.0
+const GRAVITY_TRAP_LIFETIME: float = 4.5
+const GRAVITY_TRAP_RADIUS: float = 8.0
+const GHOST_BOOST_DURATION: float = 0.65
+const GHOST_BOOST_SPEED: float = 17.0
+const FLAMES_DURATION: float = 3.0
+const FLAMES_DAMAGE_RADIUS: float = 6.0
+const FLAMES_DAMAGE_PER_SECOND: float = 14.0
 
 # Ability [5]: Active Healing Channel
 const HEAL_DURATION: float = 3.0
@@ -106,6 +139,12 @@ const ROCK_HP: float = 130.0
 const BUSH_HP: float = 45.0
 const LAMP_HP: float = 55.0
 const PROP_REGEN_TIME: float = 20.0
+const TERRAIN_REGEN_TIME: float = 18.0
+const MINE_ARM_DELAY: float = 0.65
+const MINE_LIFETIME: float = 24.0
+const MINE_TRIGGER_RADIUS: float = 3.2
+const MINE_DAMAGE: float = 34.0
+const MINE_BLAST_RADIUS: float = 5.0
 
 # Skill progression: kills grant XP; each level strengthens abilities and
 # shortens their cooldowns (capped so it stays balanced).
@@ -175,8 +214,8 @@ static func get_model_layout(idx: int) -> Dictionary:
 		"roof_y": 1.75, "hood_y": 1.05, "kenney": true, "scale": 1.35
 	}
 const DIFFICULTIES: Dictionary = {
-	"normal": {"label": "Normal", "toughness": 1.0, "speed": 1.0, "round_time": 90.0},
-	"hard": {"label": "Difícil", "toughness": 1.35, "speed": 1.12, "round_time": 75.0},
+	"normal": {"label": "Normal", "toughness": 1.0, "speed": 1.0},
+	"hard": {"label": "Difícil", "toughness": 1.35, "speed": 1.12},
 }
 
 const ENEMY_PRESETS: Array[Dictionary] = [
@@ -203,7 +242,8 @@ const ABILITIES: Array[Dictionary] = [
 	{"id": "ram", "name": "Ariete Hidráulico", "slot": 0, "cat": "Armas", "kind": "ram", "cd": 5.0, "cost": 12.0, "color": Color("#f97316"), "desc": "+40% velocidad 1.5s; próximo choque es crítico y lanza al rival."},
 	{"id": "harpoon", "name": "Arpón de Cadena", "slot": 0, "cat": "Armas", "kind": "harpoon", "cd": 7.0, "cost": 16.0, "color": Color("#94a3b8"), "desc": "Atrae al rival al punto medio para forzar un choque frontal."},
 	{"id": "flames", "name": "Lanzallamas Lateral", "slot": 0, "cat": "Armas", "kind": "flames", "cd": 6.0, "cost": 18.0, "color": Color("#fb923c"), "desc": "Fuego por los escapes durante 3s; daña a quien te flanquee."},
-	{"id": "mine", "name": "Mina / Aceite", "slot": 0, "cat": "Armas", "kind": "mine", "cd": 8.0, "cost": 14.0, "color": Color("#a3e635"), "desc": "Deja una mina detrás: daño, empuje y pérdida de tracción."},
+	{"id": "mine", "name": "Mina de Proximidad", "slot": 0, "cat": "Armas", "kind": "mine", "cd": 8.0, "cost": 14.0, "color": Color("#a3e635"), "desc": "Arma una mina tras el carro; detona al acercarse un rival."},
+	{"id": "elemental_orb", "name": "Orbe Elemental", "slot": 0, "cat": "Armas", "kind": "elemental_orb", "cd": 6.0, "cost": 18.0, "color": Color("#38e8c6"), "desc": "Proyectil energético dirigido que estalla al impactar."},
 
 	# --- Secondary (tactical / control) ---
 	{"id": "magnet", "name": "Parachoques Magnético", "slot": 1, "cat": "Escudos", "kind": "magnet", "cd": 10.0, "cost": 20.0, "color": Color("#38bdf8"), "desc": "Aura que repele con fuerza a quien te toque (3s)."},
@@ -214,6 +254,8 @@ const ABILITIES: Array[Dictionary] = [
 	{"id": "ramp", "name": "Rampa de Salto", "slot": 1, "cat": "Invocaciones", "kind": "ramp", "cd": 10.0, "cost": 16.0, "color": Color("#facc15"), "desc": "Salta sobre el rival o lanza al aire a quien te persiga."},
 	{"id": "turret", "name": "Torreta Automática", "slot": 1, "cat": "Invocaciones", "kind": "turret", "cd": 15.0, "cost": 26.0, "color": Color("#22d3ee"), "desc": "Dron que ralentiza carros en su radio durante 10s."},
 	{"id": "decoys", "name": "Drones Señuelo", "slot": 1, "cat": "Invocaciones", "kind": "decoys", "cd": 16.0, "cost": 24.0, "color": Color("#f0abfc"), "desc": "2 hologramas que confunden el apuntado y explotan en humo."},
+	{"id": "holographic_bait", "name": "Cebo Holográfico", "slot": 1, "cat": "Control", "kind": "holographic_bait", "cd": 12.0, "cost": 18.0, "color": Color("#e879f9"), "desc": "Proyecta un señuelo que desorienta a los rivales cercanos."},
+	{"id": "gravity_trap", "name": "Trampa Gravitatoria", "slot": 1, "cat": "Control", "kind": "gravity_trap", "cd": 14.0, "cost": 22.0, "color": Color("#818cf8"), "desc": "Campo breve que atrae y ralentiza vehículos enemigos."},
 
 	# --- Ultimate (elemental avatar states, charge-based) ---
 	{"id": "fire_comet", "name": "Cometa de Choque", "slot": 2, "cat": "Fuego", "kind": "fire_comet", "cd": 0.0, "cost": 0.0, "color": Color("#ef4444"), "desc": "+40% velocidad 8s; al chocar, explosión que empuja a todos."},
@@ -228,6 +270,8 @@ const ABILITIES: Array[Dictionary] = [
 	{"id": "ice", "name": "Pista Congelada", "slot": 2, "cat": "Agua/Hielo", "kind": "ice", "cd": 0.0, "cost": 0.0, "color": Color("#7dd3fc"), "desc": "Congela el suelo cercano: rivales derrapan, tú mantienes agarre (6s)."},
 	{"id": "armour", "name": "Armadura de Roca", "slot": 2, "cat": "Tierra", "kind": "armour", "cd": 0.0, "cost": 0.0, "color": Color("#a8a29e"), "desc": "Masa x2, velocidad -15%, inmune al aturdimiento y al empuje (8s)."},
 	{"id": "air", "name": "Torbellino Evasivo", "slot": 2, "cat": "Aire", "kind": "air", "cd": 0.0, "cost": 0.0, "color": Color("#a7f3d0"), "desc": "Remolino que desvía proyectiles y gira 360° (5s)."},
+	{"id": "seismic_wave", "name": "Onda Sísmica", "slot": 2, "cat": "Tierra", "kind": "seismic_wave", "cd": 0.0, "cost": 0.0, "color": Color("#f59e0b"), "desc": "Expande una onda que daña y empuja rivales en un área."},
+	{"id": "ghost_boost", "name": "Impulso Fantasma", "slot": 2, "cat": "Aire", "kind": "ghost_boost", "cd": 0.0, "cost": 0.0, "color": Color("#67e8f9"), "desc": "Acelerón breve con estela y daño recibido reducido."},
 ]
 
 # Ready-made 3-slot builds from the design document.
@@ -237,6 +281,15 @@ const BUILDS: Array[Dictionary] = [
 	{"id": 2, "name": "Asesino Veloz", "desc": "Ariete + Teletransporte + Cometa", "abilities": ["ram", "blink", "fire_comet"]},
 	{"id": 3, "name": "Controlador de Arena", "desc": "Rampa + Pista Congelada + Ola de Marea", "abilities": ["ramp", "ice", "ice_wave"]},
 	{"id": 4, "name": "Arquitecto Arcano", "desc": "Espejo + Torreta + Tornado", "abilities": ["plasma", "mirror", "tornado"]},
+	{"id": 5, "name": "Demoliciones", "desc": "Mina + Torreta + Falla Tectónica", "abilities": ["mine", "turret", "tectonic"]},
+	{"id": 6, "name": "Explorador", "desc": "Arpón + Magnetismo + Intercambio", "abilities": ["harpoon", "magnet", "swap"]},
+	{"id": 7, "name": "Incendiario", "desc": "Llamas + Torreta + Propulsión ígnea", "abilities": ["flames", "turret", "fire"]},
+	{"id": 8, "name": "Control Gravitatorio", "desc": "Mina + Absorción + Gravedad inversa", "abilities": ["mine", "absorb", "inverse_gravity"]},
+	{"id": 9, "name": "Cazador", "desc": "Ariete + Señuelos + Maldición de tamaño", "abilities": ["ram", "decoys", "shrink"]},
+	{"id": 10, "name": "Intercambiador", "desc": "Plasma + Muro + Teletransporte corto", "abilities": ["plasma", "wall", "blink"]},
+	{"id": 11, "name": "Vórtice", "desc": "Rampa + Espejo + Torbellino evasivo", "abilities": ["ramp", "mirror", "air"]},
+	{"id": 12, "name": "Anomalía Elemental", "desc": "Orbe Elemental + Trampa Gravitatoria + Onda Sísmica", "abilities": ["elemental_orb", "gravity_trap", "seismic_wave"]},
+	{"id": 13, "name": "Finta Espectral", "desc": "Ariete + Cebo Holográfico + Impulso Fantasma", "abilities": ["ram", "holographic_bait", "ghost_boost"]},
 ]
 
 const ULTIMATE_CHARGE_MAX: float = 100.0

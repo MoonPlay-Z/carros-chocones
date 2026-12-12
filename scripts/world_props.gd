@@ -1,25 +1,21 @@
 class_name WorldProps
 extends Node3D
 
-## Chunked MultiMesh vegetation: wind-swept grass, detailed pines/oaks/shrubs,
-## PBR rocks, plus destructible props that slowly regrow after damage.
+## Chunked MultiMesh vegetation with modular trees/rocks and destructible shrubs.
 
 const CHUNK_SIZE: float = 64.0
 const GRID_HALF_CHUNKS: int = 3 # Covers [-192, +192] meters in fewer draw calls
-const GRASS_PER_CHUNK: int = 760
-const TREES_PER_CHUNK: int = 0
+const GRASS_PER_CHUNK: int = 1300
 const MODULAR_TREES_PER_CHUNK: int = 1
 const SHRUBS_PER_CHUNK: int = 18
-const ROCKS_PER_CHUNK: int = 0
 const MODULAR_ROCKS_PER_CHUNK: int = 1
 const CELL_SIZE: float = 12.0
 
 class DestructibleProp:
-	var id: int
-	var kind: String # "pine", "oak", "bush", "rock", "lamp"
+	var kind: String # "bush" or "lamp"
+	var network_id: int = -1
 	var pos: Vector3
 	var radius: float
-	var height: float
 	var hp: float
 	var max_hp: float
 	var alive: bool = true
@@ -29,17 +25,11 @@ class DestructibleProp:
 	var base_xf: Transform3D
 	var base_color: Color
 	var col_shape: CollisionShape3D
-	var mm_trunk: MultiMesh = null
-	var mm_canopy: MultiMesh = null
 	var mm_single: MultiMesh = null
 	var mm_idx: int = -1
 	var node_ref: Node3D = null
 
 var _grass_mesh: ArrayMesh
-var _pine_trunk_mesh: ArrayMesh
-var _pine_canopy_mesh: ArrayMesh
-var _oak_trunk_mesh: ArrayMesh
-var _oak_canopy_mesh: ArrayMesh
 var _rock_meshes: Array[Mesh] = []
 var _rock_mat: StandardMaterial3D
 var _bush_mesh: ArrayMesh
@@ -66,24 +56,18 @@ func populate(terrain: Terrain3D) -> void:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 133742
 
-	var collider_root := StaticBody3D.new()
-	collider_root.name = "WorldPropColliders"
-	add_child(collider_root)
-
 	for cz in range(-GRID_HALF_CHUNKS, GRID_HALF_CHUNKS):
 		for cx in range(-GRID_HALF_CHUNKS, GRID_HALF_CHUNKS):
 			var min_x: float = float(cx) * CHUNK_SIZE
 			var min_z: float = float(cz) * CHUNK_SIZE
-			_build_chunk(terrain, collider_root, rng, min_x, min_z)
+			_build_chunk(terrain, rng, min_x, min_z)
 
 
 func register_lamp(lamp_node: Node3D, world_pos: Vector3, col_shape: CollisionShape3D) -> void:
 	var p := DestructibleProp.new()
-	p.id = _props.size()
 	p.kind = "lamp"
 	p.pos = world_pos
 	p.radius = 0.9
-	p.height = 5.5
 	p.max_hp = ChoconesConfig.LAMP_HP
 	p.hp = p.max_hp
 	p.base_xf = lamp_node.transform
@@ -93,6 +77,7 @@ func register_lamp(lamp_node: Node3D, world_pos: Vector3, col_shape: CollisionSh
 
 
 func _register_prop(p: DestructibleProp) -> void:
+	p.network_id = _props.size()
 	_props.append(p)
 	var cell := Vector2i(int(floor(p.pos.x / CELL_SIZE)), int(floor(p.pos.z / CELL_SIZE)))
 	if not _spatial_hash.has(cell):
@@ -138,8 +123,8 @@ func _build_meshes() -> void:
 	# 1. Original-map style crossed TextureCard grass with rich multi-blade cutout & wind sway
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var card_w: float = 1.15
-	var card_h: float = 0.95
+	var card_w: float = 1.3
+	var card_h: float = 1.05
 	for i in 2:
 		var ang: float = float(i) * (PI * 0.5) + 0.35
 		var rx: float = cos(ang) * (card_w * 0.5)
@@ -211,48 +196,7 @@ void fragment() {
 		leaf_mat.normal_texture = load("res://assets/textures/terrain/ground037_nrm_rgh.png")
 	leaf_mat.uv1_scale = Vector3(3.0, 3.0, 3.0)
 
-	# 2A. Detailed 4-tier Pine Tree (flared trunk + layered boughs, 12 sides)
-	var pst_t := SurfaceTool.new()
-	pst_t.begin(Mesh.PRIMITIVE_TRIANGLES)
-	_add_taper_cylinder(pst_t, Vector3(0.0, 0.0, 0.0), 0.58, 0.32, 1.3, 10)
-	_add_taper_cylinder(pst_t, Vector3(0.0, 1.2, 0.0), 0.32, 0.10, 4.2, 10)
-	pst_t.generate_normals()
-	_pine_trunk_mesh = pst_t.commit()
-	_pine_trunk_mesh.surface_set_material(0, bark_mat)
-
-	var pst_c := SurfaceTool.new()
-	pst_c.begin(Mesh.PRIMITIVE_TRIANGLES)
-	_add_cone_tier(pst_c, Vector3(0.0, 1.9, 0.0), 2.80, 2.9, 12)
-	_add_cone_tier(pst_c, Vector3(0.0, 3.2, 0.0), 2.35, 2.7, 12)
-	_add_cone_tier(pst_c, Vector3(0.0, 4.5, 0.0), 1.75, 2.4, 12)
-	_add_cone_tier(pst_c, Vector3(0.0, 5.7, 0.0), 1.05, 2.1, 12)
-	pst_c.generate_normals()
-	_pine_canopy_mesh = pst_c.commit()
-	_pine_canopy_mesh.surface_set_material(0, leaf_mat)
-
-	# 2B. Broadleaf Oak Tree (branched trunk + 5 overlapping foliage clusters)
-	var ost_t := SurfaceTool.new()
-	ost_t.begin(Mesh.PRIMITIVE_TRIANGLES)
-	_add_taper_cylinder(ost_t, Vector3(0.0, 0.0, 0.0), 0.60, 0.34, 2.9, 10)
-	_add_angled_branch(ost_t, Vector3(0.0, 2.3, 0.0), Vector3(1.25, 4.0, 0.45), 0.22, 0.09)
-	_add_angled_branch(ost_t, Vector3(0.0, 2.4, 0.0), Vector3(-1.15, 4.1, -0.65), 0.22, 0.09)
-	_add_angled_branch(ost_t, Vector3(0.0, 2.6, 0.0), Vector3(0.35, 4.3, -1.05), 0.18, 0.08)
-	ost_t.generate_normals()
-	_oak_trunk_mesh = ost_t.commit()
-	_oak_trunk_mesh.surface_set_material(0, bark_mat)
-
-	var ost_c := SurfaceTool.new()
-	ost_c.begin(Mesh.PRIMITIVE_TRIANGLES)
-	_add_octa_cluster(ost_c, Vector3(0.0, 4.6, 0.0), Vector3(2.3, 1.8, 2.3))
-	_add_octa_cluster(ost_c, Vector3(1.3, 4.0, 0.5), Vector3(1.6, 1.4, 1.6))
-	_add_octa_cluster(ost_c, Vector3(-1.2, 4.1, -0.6), Vector3(1.6, 1.4, 1.6))
-	_add_octa_cluster(ost_c, Vector3(0.4, 5.6, -0.4), Vector3(1.5, 1.3, 1.5))
-	_add_octa_cluster(ost_c, Vector3(-0.6, 5.3, 0.8), Vector3(1.3, 1.2, 1.3))
-	ost_c.generate_normals()
-	_oak_canopy_mesh = ost_c.commit()
-	_oak_canopy_mesh.surface_set_material(0, leaf_mat)
-
-	# 2C. Procedural shrubs/undergrowth (small clustered foliage, no .max import needed)
+	# Procedural shrubs/undergrowth (small clustered foliage, no .max import needed)
 	var sst := SurfaceTool.new()
 	sst.begin(Mesh.PRIMITIVE_TRIANGLES)
 	_add_octa_cluster(sst, Vector3(0.0, 0.45, 0.0), Vector3(0.72, 0.44, 0.72))
@@ -299,41 +243,6 @@ func _find_first_mesh(n: Node) -> Mesh:
 	return null
 
 
-func _add_taper_cylinder(st: SurfaceTool, base_pos: Vector3, r_bot: float, r_top: float, height: float, sides: int) -> void:
-	for i in sides:
-		var a0: float = float(i) * TAU / float(sides)
-		var a1: float = float(i + 1) * TAU / float(sides)
-		var b0 := base_pos + Vector3(cos(a0) * r_bot, 0.0, sin(a0) * r_bot)
-		var b1 := base_pos + Vector3(cos(a1) * r_bot, 0.0, sin(a1) * r_bot)
-		var t0 := base_pos + Vector3(cos(a0) * r_top, height, sin(a0) * r_top)
-		var t1 := base_pos + Vector3(cos(a1) * r_top, height, sin(a1) * r_top)
-		st.set_uv(Vector2(0, 0)); st.add_vertex(b0)
-		st.set_uv(Vector2(0, 1)); st.add_vertex(t0)
-		st.set_uv(Vector2(1, 0)); st.add_vertex(b1)
-		st.set_uv(Vector2(1, 0)); st.add_vertex(b1)
-		st.set_uv(Vector2(0, 1)); st.add_vertex(t0)
-		st.set_uv(Vector2(1, 1)); st.add_vertex(t1)
-
-
-func _add_angled_branch(st: SurfaceTool, start: Vector3, end: Vector3, r0: float, r1: float) -> void:
-	var dir: Vector3 = (end - start).normalized()
-	var up: Vector3 = Vector3.RIGHT if absf(dir.y) > 0.9 else Vector3.UP
-	var right: Vector3 = dir.cross(up).normalized()
-	var fwd: Vector3 = right.cross(dir).normalized()
-	var sides: int = 5
-	for i in sides:
-		var a0: float = float(i) * TAU / float(sides)
-		var a1: float = float(i + 1) * TAU / float(sides)
-		var off0 := right * cos(a0) + fwd * sin(a0)
-		var off1 := right * cos(a1) + fwd * sin(a1)
-		st.add_vertex(start + off0 * r0)
-		st.add_vertex(end + off0 * r1)
-		st.add_vertex(start + off1 * r0)
-		st.add_vertex(start + off1 * r0)
-		st.add_vertex(end + off0 * r1)
-		st.add_vertex(end + off1 * r1)
-
-
 func _add_octa_cluster(st: SurfaceTool, center: Vector3, rad: Vector3) -> void:
 	var sph := SphereMesh.new()
 	sph.radius = 1.0
@@ -349,22 +258,7 @@ func _add_octa_cluster(st: SurfaceTool, center: Vector3, rad: Vector3) -> void:
 			st.add_vertex(center + Vector3(v.x * rad.x, v.y * rad.y, v.z * rad.z))
 
 
-func _add_cone_tier(st: SurfaceTool, base_pos: Vector3, radius: float, height: float, sides: int) -> void:
-	var apex := base_pos + Vector3(0.0, height, 0.0)
-	for i in sides:
-		var a0: float = float(i) * TAU / float(sides)
-		var a1: float = float(i + 1) * TAU / float(sides)
-		var p0 := base_pos + Vector3(cos(a0) * radius, 0.0, sin(a0) * radius)
-		var p1 := base_pos + Vector3(cos(a1) * radius, 0.0, sin(a1) * radius)
-		st.add_vertex(p0)
-		st.add_vertex(apex)
-		st.add_vertex(p1)
-		st.add_vertex(p1)
-		st.add_vertex(base_pos)
-		st.add_vertex(p0)
-
-
-func _build_chunk(terrain: Terrain3D, collider_root: StaticBody3D, rng: RandomNumberGenerator, min_x: float, min_z: float) -> void:
+func _build_chunk(terrain: Terrain3D, rng: RandomNumberGenerator, min_x: float, min_z: float) -> void:
 	# Grass
 	var grass_xforms: Array[Transform3D] = []
 	var grass_cols: Array[Color] = []
@@ -388,78 +282,6 @@ func _build_chunk(terrain: Terrain3D, collider_root: StaticBody3D, rng: RandomNu
 
 	if not grass_xforms.is_empty():
 		_create_mm_chunk(_grass_mesh, grass_xforms, grass_cols, 90.0)
-
-	# Trees (Pines & Oaks — destructible & regenerating)
-	var pine_xforms: Array[Transform3D] = []
-	var pine_cols: Array[Color] = []
-	var pine_props: Array[DestructibleProp] = []
-	var oak_xforms: Array[Transform3D] = []
-	var oak_cols: Array[Color] = []
-	var oak_props: Array[DestructibleProp] = []
-
-	for _i in TREES_PER_CHUNK:
-		var wx: float = min_x + rng.randf_range(2.0, CHUNK_SIZE - 2.0)
-		var wz: float = min_z + rng.randf_range(2.0, CHUNK_SIZE - 2.0)
-		if Vector2(wx, wz).length() < 34.0 or Vector2(wx, wz).length() > 195.0 or TerrainSetup.get_road_factor(wx, wz) > 0.08:
-			continue
-		var pos := Vector3(wx, 0.0, wz)
-		var h: float = terrain.data.get_height(pos)
-		if is_nan(h) or h > 15.0:
-			continue
-		var nrm: Vector3 = terrain.data.get_normal(pos)
-		if is_nan(nrm.y) or nrm.y < 0.82:
-			continue
-
-		var sc: float = rng.randf_range(0.95, 1.55)
-		var yaw: float = rng.randf_range(0.0, TAU)
-		var xf := Transform3D(Basis(Vector3.UP, yaw).scaled(Vector3(sc, sc, sc)), Vector3(wx, h - 0.15, wz))
-
-		var col := CollisionShape3D.new()
-		var cyl := CylinderShape3D.new()
-		cyl.radius = 0.45 * sc
-		cyl.height = 4.2 * sc
-		col.shape = cyl
-		col.position = Vector3(wx, h + 1.9 * sc, wz)
-		collider_root.add_child(col)
-
-		var prop := DestructibleProp.new()
-		prop.id = _props.size()
-		prop.pos = Vector3(wx, h, wz)
-		prop.radius = 1.1 * sc
-		prop.height = 6.0 * sc
-		prop.max_hp = ChoconesConfig.TREE_HP
-		prop.hp = prop.max_hp
-		prop.base_xf = xf
-		prop.col_shape = col
-
-		if rng.randf() < 0.62:
-			prop.kind = "pine"
-			prop.base_color = Color(rng.randf_range(0.12, 0.22), rng.randf_range(0.36, 0.52), rng.randf_range(0.14, 0.24))
-			prop.mm_idx = pine_xforms.size()
-			pine_xforms.append(xf)
-			pine_cols.append(prop.base_color)
-			pine_props.append(prop)
-		else:
-			prop.kind = "oak"
-			prop.base_color = Color(rng.randf_range(0.20, 0.34), rng.randf_range(0.46, 0.64), rng.randf_range(0.12, 0.22))
-			prop.mm_idx = oak_xforms.size()
-			oak_xforms.append(xf)
-			oak_cols.append(prop.base_color)
-			oak_props.append(prop)
-		_register_prop(prop)
-
-	if not pine_xforms.is_empty():
-		var mm_pt := _create_mm_chunk(_pine_trunk_mesh, pine_xforms, [], 175.0, true)
-		var mm_pc := _create_mm_chunk(_pine_canopy_mesh, pine_xforms, pine_cols, 175.0)
-		for p in pine_props:
-			p.mm_trunk = mm_pt
-			p.mm_canopy = mm_pc
-	if not oak_xforms.is_empty():
-		var mm_ot := _create_mm_chunk(_oak_trunk_mesh, oak_xforms, [], 175.0, true)
-		var mm_oc := _create_mm_chunk(_oak_canopy_mesh, oak_xforms, oak_cols, 175.0)
-		for p in oak_props:
-			p.mm_trunk = mm_ot
-			p.mm_canopy = mm_oc
 
 	for _i in MODULAR_TREES_PER_CHUNK:
 		var tree_pos: Vector3 = _sample_structure_position(terrain, rng, min_x, min_z)
@@ -486,11 +308,9 @@ func _build_chunk(terrain: Terrain3D, collider_root: StaticBody3D, rng: RandomNu
 		var yaw: float = rng.randf_range(0.0, TAU)
 		var xf := Transform3D(Basis(Vector3.UP, yaw).scaled(Vector3(sc, sc, sc)), Vector3(wx, h - 0.04, wz))
 		var prop := DestructibleProp.new()
-		prop.id = _props.size()
 		prop.kind = "bush"
 		prop.pos = Vector3(wx, h + 0.35 * sc, wz)
 		prop.radius = 0.75 * sc
-		prop.height = 1.2 * sc
 		prop.max_hp = ChoconesConfig.BUSH_HP
 		prop.hp = prop.max_hp
 		prop.base_xf = xf
@@ -505,64 +325,7 @@ func _build_chunk(terrain: Terrain3D, collider_root: StaticBody3D, rng: RandomNu
 		for p in bush_props:
 			p.mm_single = mm_b
 
-	# Rocks (destructible & regenerating)
 	if not _rock_meshes.is_empty():
-		var rock_xfs: Array[Array] = [[], [], []]
-		var rock_cols: Array[Array] = [[], [], []]
-		var rock_props: Array[Array] = [[], [], []]
-
-		for _i in ROCKS_PER_CHUNK:
-			var wx: float = min_x + rng.randf_range(2.0, CHUNK_SIZE - 2.0)
-			var wz: float = min_z + rng.randf_range(2.0, CHUNK_SIZE - 2.0)
-			if maxf(absf(wx), absf(wz)) < 31.0 or TerrainSetup.get_road_factor(wx, wz) > 0.08:
-				continue
-			var pos := Vector3(wx, 0.0, wz)
-			var h: float = terrain.data.get_height(pos)
-			if is_nan(h):
-				continue
-			var kind: int = rng.randi() % _rock_meshes.size()
-			var sc: float = rng.randf_range(0.36, 0.88)
-			var yaw: float = rng.randf_range(0.0, TAU)
-			var pitch: float = rng.randf_range(-0.25, 0.25)
-			var basis := Basis.from_euler(Vector3(pitch, yaw, rng.randf_range(-0.2, 0.2))).scaled(Vector3(sc, sc * rng.randf_range(0.75, 1.15), sc))
-			var xf := Transform3D(basis, Vector3(wx, h + sc * 0.45, wz))
-
-			var rcol := CollisionShape3D.new()
-			var sph := SphereShape3D.new()
-			sph.radius = 2.0 * sc
-			rcol.shape = sph
-			rcol.position = Vector3(wx, h + sc * 0.5, wz)
-			collider_root.add_child(rcol)
-
-			var prop := DestructibleProp.new()
-			prop.id = _props.size()
-			prop.kind = "rock"
-			prop.pos = Vector3(wx, h + sc * 0.5, wz)
-			prop.radius = 2.1 * sc
-			prop.height = 3.2 * sc
-			prop.max_hp = ChoconesConfig.ROCK_HP
-			prop.hp = prop.max_hp
-			prop.base_xf = xf
-			prop.base_color = Color(rng.randf_range(0.78, 0.96), rng.randf_range(0.78, 0.96), rng.randf_range(0.76, 0.92))
-			prop.col_shape = rcol
-			prop.mm_idx = rock_xfs[kind].size()
-			rock_xfs[kind].append(xf)
-			rock_cols[kind].append(prop.base_color)
-			rock_props[kind].append(prop)
-			_register_prop(prop)
-
-		for k in _rock_meshes.size():
-			var xfs: Array[Transform3D] = []
-			for x in rock_xfs[k]:
-				xfs.append(x)
-			var cols: Array[Color] = []
-			for c in rock_cols[k]:
-				cols.append(c)
-			if not xfs.is_empty():
-				var mm_r := _create_mm_chunk(_rock_meshes[k], xfs, cols, 190.0, true)
-				for p in rock_props[k]:
-					p.mm_single = mm_r
-
 		for _i in MODULAR_ROCKS_PER_CHUNK:
 			var rock_pos: Vector3 = _sample_structure_position(terrain, rng, min_x, min_z)
 			if rock_pos.is_finite():
@@ -687,17 +450,20 @@ func _create_modular_part(
 ) -> ModularEnvironmentPart3D:
 	var part := ModularEnvironmentPart3D.new()
 	part.position = local_pos
+	part.network_id = _modular_parts.size()
 	part.configure(mesh, shape, material, hit_points, support_level, visual_scale, tint)
-	part.part_damaged.connect(_on_modular_part_damaged)
+	part.part_damaged.connect(_on_modular_part_damaged.bind(part))
 	part.part_destroyed.connect(_on_modular_part_destroyed)
 	structure.add_child(part)
 	_modular_parts.append(part)
 	return part
 
 
-func _on_modular_part_damaged(world_pos: Vector3, tint: Color) -> void:
+func _on_modular_part_damaged(world_pos: Vector3, tint: Color, part: ModularEnvironmentPart3D) -> void:
 	if effects != null:
 		effects.spawn_spark(world_pos, 0.16, 3.5, tint)
+	if NetworkManager.is_online:
+		NetworkManager.broadcast_modular_part_state(part)
 
 
 func _on_modular_part_destroyed(part: ModularEnvironmentPart3D, source_entity: Node, impact_direction: Vector3) -> void:
@@ -706,6 +472,10 @@ func _on_modular_part_destroyed(part: ModularEnvironmentPart3D, source_entity: N
 		for child in structure.get_children():
 			if child is ModularEnvironmentPart3D and child.support_level > part.support_level:
 				child.lose_support(impact_direction)
+				if NetworkManager.is_online:
+					NetworkManager.broadcast_modular_part_state(child, impact_direction)
+	if NetworkManager.is_online:
+		NetworkManager.broadcast_modular_part_state(part, impact_direction)
 
 	if effects != null:
 		effects.spawn_debris(
@@ -760,6 +530,8 @@ func damage_at_point(
 		source_entity: Node = null,
 		include_modular: bool = true
 ) -> int:
+	if NetworkManager.is_online and not NetworkManager.is_server:
+		return 0
 	if dmg <= 0.0:
 		return 0
 	var cx: int = int(floor(world_pos.x / CELL_SIZE))
@@ -778,6 +550,8 @@ func damage_at_point(
 				var dist2d: float = Vector2(world_pos.x - p.pos.x, world_pos.z - p.pos.z).length()
 				if dist2d <= radius + p.radius:
 					_damage_prop(p, dmg, hit_dir)
+					if NetworkManager.is_online:
+						NetworkManager.broadcast_prop_state(p.network_id, p.hp, p.alive, p.grow_t, p.base_color)
 					if use_hit_cooldown:
 						p.hit_cooldown = ChoconesConfig.DESTRUCTIBLE_HIT_COOLDOWN
 					hit_count += 1
@@ -792,6 +566,58 @@ func damage_at_point(
 	return hit_count
 
 
+func apply_network_prop_state(network_id: int, hp: float, alive: bool, grow_t: float, base_color: Color) -> void:
+	if network_id < 0 or network_id >= _props.size():
+		return
+	var prop: DestructibleProp = _props[network_id]
+	prop.hp = clampf(hp, 0.0, prop.max_hp)
+	prop.alive = alive
+	prop.grow_t = clampf(grow_t, 0.0, 1.0)
+	prop.base_color = base_color
+	prop.regen_timer = ChoconesConfig.PROP_REGEN_TIME if not alive else 0.0
+	var ratio: float = clampf(prop.hp / prop.max_hp, 0.0, 1.0)
+	var tint: Color = prop.base_color.lerp(Color(0.15, 0.12, 0.10), (1.0 - ratio) * 0.7)
+	if prop.mm_single != null:
+		prop.mm_single.set_instance_color(prop.mm_idx, tint if alive else prop.base_color)
+	_set_prop_scale(prop, prop.grow_t if alive else 0.0)
+	if prop.node_ref != null:
+		prop.node_ref.visible = alive
+	if prop.col_shape != null:
+		prop.col_shape.set_deferred("disabled", not alive)
+	if not alive and not _regrowing.has(prop):
+		_regrowing.append(prop)
+
+
+func apply_network_modular_part_state(
+	network_id: int,
+	hp: float,
+	destroyed: bool,
+	supported: bool,
+	impact_direction: Vector3,
+	world_transform: Transform3D,
+	linear: Vector3,
+	angular: Vector3,
+	remaining_regen: float
+) -> void:
+	if network_id < 0 or network_id >= _modular_parts.size():
+		return
+	var part: ModularEnvironmentPart3D = _modular_parts[network_id]
+	part.apply_network_state(hp, destroyed, supported, impact_direction, world_transform, linear, angular, remaining_regen)
+
+
+func send_network_snapshot(peer_id: int) -> void:
+	for prop in _props:
+		if prop.alive and prop.hp >= prop.max_hp:
+			continue
+		NetworkManager.send_prop_state_to_peer(peer_id, prop.network_id, prop.hp, prop.alive, prop.grow_t, prop.base_color)
+	for part in _modular_parts:
+		if not is_instance_valid(part):
+			continue
+		if part.hp >= part.max_hp and not part.is_destroyed and part.is_supported:
+			continue
+		NetworkManager.send_modular_part_state_to_peer(peer_id, part)
+
+
 func _damage_prop(p: DestructibleProp, dmg: float, hit_dir: Vector3) -> void:
 	if not p.alive:
 		return
@@ -800,8 +626,6 @@ func _damage_prop(p: DestructibleProp, dmg: float, hit_dir: Vector3) -> void:
 
 	# Darken tint and sag the mesh as structural damage accumulates.
 	var dmg_col: Color = p.base_color.lerp(Color(0.15, 0.12, 0.10), (1.0 - ratio) * 0.7)
-	if p.mm_canopy != null:
-		p.mm_canopy.set_instance_color(p.mm_idx, dmg_col)
 	if p.mm_single != null:
 		p.mm_single.set_instance_color(p.mm_idx, dmg_col)
 	var damage_scale: float = 1.0 - (1.0 - ratio) * 0.18
@@ -821,9 +645,7 @@ func _damage_prop(p: DestructibleProp, dmg: float, hit_dir: Vector3) -> void:
 
 		if effects != null:
 			var burst_col: Color = Color(0.55, 0.52, 0.48)
-			if p.kind == "pine" or p.kind == "oak":
-				burst_col = Color(0.42, 0.28, 0.16)
-			elif p.kind == "bush":
+			if p.kind == "bush":
 				burst_col = Color(0.28, 0.55, 0.22)
 			effects.burst_smoke(p.pos + Vector3(0.0, 1.2, 0.0), 10, 1.1, 2.6)
 			effects.burst_sparks(p.pos + Vector3(0.0, 1.0, 0.0), 14, 0.55, 6.0, burst_col)
@@ -840,10 +662,6 @@ func _set_prop_scale(p: DestructibleProp, s: float) -> void:
 		xf = Transform3D(Basis().scaled(Vector3.ZERO), Vector3(0.0, -500.0, 0.0))
 	else:
 		xf = Transform3D(p.base_xf.basis.scaled(Vector3(s, s, s)), p.base_xf.origin)
-	if p.mm_trunk != null:
-		p.mm_trunk.set_instance_transform(p.mm_idx, xf)
-	if p.mm_canopy != null:
-		p.mm_canopy.set_instance_transform(p.mm_idx, xf)
 	if p.mm_single != null:
 		p.mm_single.set_instance_transform(p.mm_idx, xf)
 
@@ -851,7 +669,11 @@ func _set_prop_scale(p: DestructibleProp, s: float) -> void:
 func update_regen(dt: float) -> void:
 	for part in _modular_parts:
 		if is_instance_valid(part):
+			var was_destroyed: bool = part.is_destroyed
+			var was_supported: bool = part.is_supported
 			part.update_regen(dt)
+			if NetworkManager.is_online and NetworkManager.is_server and (was_destroyed != part.is_destroyed or was_supported != part.is_supported):
+				NetworkManager.broadcast_modular_part_state(part)
 	for p in _props:
 		p.hit_cooldown = maxf(0.0, p.hit_cooldown - dt)
 	for i in range(_regrowing.size() - 1, -1, -1):
@@ -865,14 +687,14 @@ func update_regen(dt: float) -> void:
 				if p.node_ref != null:
 					p.node_ref.visible = true
 					p.node_ref.scale = Vector3.ONE * 0.05
-				if p.mm_canopy != null:
-					p.mm_canopy.set_instance_color(p.mm_idx, p.base_color)
 				if p.mm_single != null:
 					p.mm_single.set_instance_color(p.mm_idx, p.base_color)
 				if p.col_shape != null:
 					p.col_shape.set_deferred("disabled", false)
 				if effects != null:
 					effects.burst_sparks(p.pos + Vector3(0.0, 0.8, 0.0), 8, 0.5, 3.5, Color("#69f0ae"))
+				if NetworkManager.is_online and NetworkManager.is_server:
+					NetworkManager.broadcast_prop_state(p.network_id, p.hp, p.alive, p.grow_t, p.base_color)
 		else:
 			p.grow_t = minf(1.0, p.grow_t + dt * 1.4)
 			var ease_s: float = 1.0 - pow(1.0 - p.grow_t, 3.0)
@@ -906,8 +728,6 @@ func reset_all_props() -> void:
 		if p.node_ref != null:
 			p.node_ref.visible = true
 			p.node_ref.scale = Vector3.ONE
-		if p.mm_canopy != null:
-			p.mm_canopy.set_instance_color(p.mm_idx, p.base_color)
 		if p.mm_single != null:
 			p.mm_single.set_instance_color(p.mm_idx, p.base_color)
 		if p.col_shape != null:
